@@ -364,6 +364,46 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // 2A-2. RESUMABLE VIDEO STORY: HOSTED FILE URL TRANSFER (Reliable for large Video Stories > 3MB)
+    if (action === "resumable_story_url_transfer") {
+      const { pageId, upload_url, file_url } = body as {
+        pageId: string;
+        upload_url: string;
+        file_url: string;
+      };
+      if (!pageId || !upload_url || !file_url) {
+        return NextResponse.json(
+          { error: "pageId, upload_url, and file_url are required" },
+          { status: 400 }
+        );
+      }
+
+      const tokenMap = await getPageTokensMap();
+      const pageToken = tokenMap[pageId] || process.env.FB_PAGE_ACCESS_TOKEN;
+      if (!pageToken) {
+        return NextResponse.json(
+          { error: `ពុំមាន Access Token សម្រាប់ Page ID ${pageId} ទេ` },
+          { status: 400 }
+        );
+      }
+
+      const binRes = await fetch(upload_url, {
+        method: "POST",
+        headers: {
+          Authorization: `OAuth ${pageToken}`,
+          file_url,
+        },
+      });
+      const binData = await binRes.json().catch(() => ({ success: binRes.ok }));
+      if (!binRes.ok || binData?.error) {
+        return NextResponse.json(
+          { error: binData?.error?.message || binData?.debug_info?.message || "Video Story URL upload failed", details: binData },
+          { status: binRes.status || 400 }
+        );
+      }
+      return NextResponse.json({ success: true, ...binData });
+    }
+
     // 2B. RESUMABLE VIDEO STORY: FINISH PHASE
     if (action === "resumable_story_finish") {
       const { pageId, video_id } = body as { pageId: string; video_id: string };

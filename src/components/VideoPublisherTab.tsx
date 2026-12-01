@@ -629,7 +629,7 @@ export default function VideoPublisherTab({
           onProgress?: (pct: number, chunkIndex: number, totalChunks: number) => void
         ): Promise<{ id: string }> => {
           const fileSize = videoFile.size;
-          const CHUNK_SIZE = 2.5 * 1024 * 1024; // 2.5MB per slice
+          const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB per slice (safely under Vercel 4.5MB limit)
           const totalChunks = Math.ceil(fileSize / CHUNK_SIZE);
 
           // 1. Phase 1: Start session
@@ -642,7 +642,13 @@ export default function VideoPublisherTab({
               fileSize,
             }),
           });
-          const startData = await startRes.json();
+          const startText = await startRes.text();
+          let startData: any = {};
+          try {
+            startData = JSON.parse(startText);
+          } catch {
+            throw new Error(`Start HTTP ${startRes.status}: ${startText.slice(0, 120)}`);
+          }
           if (!startRes.ok || !startData.upload_session_id) {
             const errDetail =
               startData.error?.message ||
@@ -654,12 +660,17 @@ export default function VideoPublisherTab({
           const sessionId = startData.upload_session_id;
           const initVideoId = startData.video_id;
 
-          // 2. Phase 2: Sequential Chunk Transfers
+          // 2. Phase 2: Sequential Chunk Transfers (respecting Facebook's start_offset & end_offset)
           let startOffset = Number(startData.start_offset || 0);
+          let fbEndOffset = Number(startData.end_offset || fileSize);
           let chunkIndex = 0;
 
           while (startOffset < fileSize) {
-            const endOffset = Math.min(startOffset + CHUNK_SIZE, fileSize);
+            const endOffset = Math.min(
+              startOffset + CHUNK_SIZE,
+              fbEndOffset > startOffset ? fbEndOffset : fileSize,
+              fileSize
+            );
             const chunkBlob = videoFile.slice(startOffset, endOffset);
 
             const chunkForm = new FormData();
@@ -673,7 +684,13 @@ export default function VideoPublisherTab({
               method: "POST",
               body: chunkForm,
             });
-            const transferData = await transferRes.json();
+            const transferText = await transferRes.text();
+            let transferData: any = {};
+            try {
+              transferData = JSON.parse(transferText);
+            } catch {
+              throw new Error(`Chunk HTTP ${transferRes.status}: ${transferText.slice(0, 120)}`);
+            }
             if (!transferRes.ok || transferData.error) {
               const errDetail =
                 transferData.error?.message || transferData.error || "ការផ្ទេរ Chunk បរាជ័យ";
@@ -687,14 +704,18 @@ export default function VideoPublisherTab({
             }
 
             const nextOffset = Number(transferData.start_offset);
+            const nextEnd = Number(transferData.end_offset);
             if (
-              nextOffset === Number(transferData.end_offset) ||
-              nextOffset >= fileSize ||
+              (!Number.isNaN(nextOffset) && !Number.isNaN(nextEnd) && nextOffset === nextEnd) ||
+              (!Number.isNaN(nextOffset) && nextOffset >= fileSize) ||
               endOffset >= fileSize
             ) {
               break;
             }
-            startOffset = nextOffset;
+            startOffset = !Number.isNaN(nextOffset) && nextOffset > startOffset ? nextOffset : endOffset;
+            if (!Number.isNaN(nextEnd) && nextEnd > startOffset) {
+              fbEndOffset = nextEnd;
+            }
           }
 
           // 3. Phase 3: Finish & Attach Thumbnail
@@ -710,7 +731,13 @@ export default function VideoPublisherTab({
               thumbnail: thumbnailDataUrl || undefined,
             }),
           });
-          const finishData = await finishRes.json();
+          const finishText = await finishRes.text();
+          let finishData: any = {};
+          try {
+            finishData = JSON.parse(finishText);
+          } catch {
+            throw new Error(`Finish HTTP ${finishRes.status}: ${finishText.slice(0, 120)}`);
+          }
           if (!finishRes.ok || finishData.error) {
             const errDetail =
               finishData.error?.message || finishData.error || "មិនអាចបញ្ចប់ការផុសវីដេអូបានទេ";
@@ -758,7 +785,7 @@ export default function VideoPublisherTab({
               (thumbnailDataUrl ? " (រួមទាំង Thumbnail)" : ""),
           });
 
-          // 2. If there are other pages, syndicate using Facebook's CDN or upload
+          // 2. If there are other pages, dispatch ONE page at a time (prevents Vercel timeout!)
           if (pageCaptions.length > 1) {
             let fbSourceUrl = "";
             setPublishProgress({
@@ -768,7 +795,7 @@ export default function VideoPublisherTab({
                 "វីដេអូបាន Upload ជោគជ័យ! កំពុងទាញយកតំណភ្ជាប់ Facebook CDN សម្រាប់ចែករំលែកទៅ Pages ផ្សេងទៀត...",
             });
 
-            for (let attempt = 0; attempt < 8; attempt++) {
+            for (let attempt = 0; attempt < 6; attempt++) {
               await new Promise((r) => setTimeout(r, 2000));
               try {
                 const statusRes = await fetch("/api/video-publisher", {
@@ -790,42 +817,42 @@ export default function VideoPublisherTab({
 
             const remainingItems = pageCaptions.slice(1);
 
-            if (fbSourceUrl) {
+            for (let i = 0; i < remainingItems.length; i++) {
+              const item = remainingItems[i];
               setPublishProgress({
                 total: pageCaptions.length,
-                completed: 1,
-                status: `កំពុងផុសទៅកាន់ ${remainingItems.length} Pages ទៀតតាមរយៈ Facebook CDN ផ្ទាល់...`,
+                completed: 1 + i,
+                status: `កំពុងផុសវីដេអូទៅកាន់ Page ${i + 2}/${pageCaptions.length} [${item.pageName}]...`,
               });
 
-              const pubRes = await fetch("/api/video-publisher", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  action: "publish_video",
-                  title: videoTitle || "វីដេអូផ្សព្វផ្សាយ",
-                  videoUrl: fbSourceUrl,
-                  thumbnail: thumbnailDataUrl || undefined,
-                  mediaType: "video",
-                  postType,
-                  captionStyle,
-                  pageCaptions: remainingItems,
-                }),
-              });
-
-              const pubData = await pubRes.json();
-              if (pubData.results) {
-                resultsList.push(...pubData.results);
+              let postedViaCdn = false;
+              if (fbSourceUrl) {
+                try {
+                  const pubRes = await fetch("/api/video-publisher", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "publish_video",
+                      title: videoTitle || "វីដេអូផ្សព្វផ្សាយ",
+                      videoUrl: fbSourceUrl,
+                      thumbnail: thumbnailDataUrl || undefined,
+                      mediaType: "video",
+                      postType,
+                      captionStyle,
+                      pageCaptions: [item],
+                    }),
+                  });
+                  const pubText = await pubRes.text();
+                  const pubData = JSON.parse(pubText);
+                  const r0 = pubData?.results?.[0];
+                  if (r0 && r0.status === "success") {
+                    resultsList.push(r0);
+                    postedViaCdn = true;
+                  }
+                } catch {}
               }
-            } else {
-              // If CDN is not ready yet, upload directly using Resumable Chunks to each remaining page
-              for (let i = 0; i < remainingItems.length; i++) {
-                const item = remainingItems[i];
-                setPublishProgress({
-                  total: pageCaptions.length,
-                  completed: 1 + i,
-                  status: `កំពុង Upload វីដេអូទៅកាន់ [${item.pageName}]: 0%...`,
-                });
 
+              if (!postedViaCdn) {
                 try {
                   const res = await uploadViaResumableChunks(
                     item.pageId,

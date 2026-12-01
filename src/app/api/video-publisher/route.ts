@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { database as supabase, usingLocalDatabase } from "@/lib/server-database";
 
+export const maxDuration = 120;
+export const dynamic = "force-dynamic";
+
 export interface PageCaptionItem {
   pageId: string;
   pageName: string;

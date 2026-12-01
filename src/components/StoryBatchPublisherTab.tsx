@@ -373,11 +373,9 @@ export default function StoryBatchPublisherTab({
         try {
           let finalPostId: string | undefined = undefined;
 
-          // A. RESUMABLE CHUNKED UPLOAD FOR VIDEO STORIES (Bypasses Vercel 4.5MB limit)
+          // A. VIDEO STORY UPLOAD (Direct for <=3MB, Hosted URL via Supabase CDN for >3MB)
           if (publishDestination === "story" && item.mediaType === "video") {
             const fileSize = item.file.size;
-            const CHUNK_SIZE = 2 * 1024 * 1024; // 2MB slices
-            const totalChunks = Math.ceil(fileSize / CHUNK_SIZE);
 
             // Step 1: Start Video Story Session
             const startRes = await fetch("/api/story-publisher", {
@@ -402,30 +400,62 @@ export default function StoryBatchPublisherTab({
 
             const { upload_url, video_id } = startData;
 
-            // Step 2: Transfer 2MB Chunks Sequentially
-            let startOffset = 0;
-            let chunkIdx = 0;
-            while (startOffset < fileSize) {
-              const endOffset = Math.min(startOffset + CHUNK_SIZE, fileSize);
-              const chunkBlob = item.file.slice(startOffset, endOffset);
-
+            // Step 2: Transfer Video to Facebook rupload
+            if (fileSize > 3 * 1024 * 1024) {
+              // Upload to Supabase public storage once, then let Facebook pull via file_url (100% reliable for large stories)
               setPublishProgress({
                 current: overallStep,
                 total: grandTotalSteps,
-                percent: Math.min(
-                  99,
-                  Math.round(((overallStep - 1 + endOffset / fileSize) / grandTotalSteps) * 100)
-                ),
-                statusText: `[Page ${pIdx + 1}/${totalPages}: ${targetPage.name}] កំពុង Upload Chunk (${chunkIdx + 1}/${totalChunks}) នៃ Story ទី ${i + 1}/${totalItems}...`,
+                percent: Math.min(95, Math.round(((overallStep - 0.6) / grandTotalSteps) * 100)),
+                statusText: `[Page ${pIdx + 1}/${totalPages}: ${targetPage.name}] កំពុង Upload វីដេអូ Story (${(fileSize / (1024 * 1024)).toFixed(1)} MB)...`,
               });
 
+              const upUrlRes = await fetch(
+                `/api/video-publisher?action=get_upload_url&fileName=${encodeURIComponent(item.file.name || "story.mp4")}`
+              );
+              const upUrlData = await upUrlRes.json();
+              if (!upUrlRes.ok || !upUrlData?.signedUrl || !upUrlData?.publicUrl) {
+                throw new Error(upUrlData?.error || "មិនអាចបង្កើត Storage URL សម្រាប់ Video Story បានទេ");
+              }
+
+              const putRes = await fetch(upUrlData.signedUrl, {
+                method: "PUT",
+                headers: { "Content-Type": item.file.type || "video/mp4" },
+                body: item.file,
+              });
+              if (!putRes.ok) {
+                throw new Error(`Upload Video Story ទៅ Storage បរាជ័យ (HTTP ${putRes.status})`);
+              }
+
+              const urlTransferRes = await fetch("/api/story-publisher", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "resumable_story_url_transfer",
+                  pageId: pId,
+                  upload_url,
+                  file_url: upUrlData.publicUrl,
+                }),
+              });
+              const urlTransferText = await urlTransferRes.text();
+              let urlTransferData: any = {};
+              try {
+                urlTransferData = JSON.parse(urlTransferText);
+              } catch {
+                throw new Error(urlTransferText.slice(0, 100));
+              }
+              if (!urlTransferRes.ok || urlTransferData.error) {
+                throw new Error(urlTransferData?.error?.message || urlTransferData?.error || "Video Story URL transfer failed");
+              }
+            } else {
+              // Single-shot binary upload for <=3MB Video Stories
               const chunkForm = new FormData();
               chunkForm.append("action", "resumable_story_transfer");
               chunkForm.append("pageId", pId);
               chunkForm.append("upload_url", upload_url);
-              chunkForm.append("start_offset", startOffset.toString());
+              chunkForm.append("start_offset", "0");
               chunkForm.append("file_size", fileSize.toString());
-              chunkForm.append("chunk", chunkBlob, "chunk.mp4");
+              chunkForm.append("chunk", item.file, item.file.name || "story.mp4");
 
               const transferRes = await fetch("/api/story-publisher", {
                 method: "POST",
@@ -438,14 +468,10 @@ export default function StoryBatchPublisherTab({
               } catch {
                 throw new Error(transferText.slice(0, 100));
               }
-
               if (!transferRes.ok || transferData.error) {
                 const errDetail = transferData?.error?.message || transferData?.error || "Transfer failed";
-                throw new Error(`Chunk (${chunkIdx + 1}/${totalChunks}): ${errDetail}`);
+                throw new Error(`Video Story Transfer: ${errDetail}`);
               }
-
-              chunkIdx++;
-              startOffset = endOffset;
             }
 
             // Step 3: Finish and Publish Video Story
@@ -486,18 +512,36 @@ export default function StoryBatchPublisherTab({
                 fileSize,
               }),
             });
-            const startData = await startRes.json();
+            const startText = await startRes.text();
+            let startData: any = {};
+            try {
+              startData = JSON.parse(startText);
+            } catch {
+              throw new Error(startText.slice(0, 120) || `HTTP ${startRes.status}`);
+            }
             if (!startRes.ok || !startData.upload_session_id) {
               throw new Error(startData?.error?.message || startData?.error || "Failed to initialize video session");
             }
 
             const sessionId = startData.upload_session_id;
+            const initVideoId = startData.video_id;
             let startOffset = Number(startData.start_offset || 0);
+            let fbEndOffset = Number(startData.end_offset || fileSize);
             let chunkIdx = 0;
 
             while (startOffset < fileSize) {
-              const endOffset = Math.min(startOffset + CHUNK_SIZE, fileSize);
+              const endOffset = Math.min(startOffset + CHUNK_SIZE, fbEndOffset > startOffset ? fbEndOffset : fileSize, fileSize);
               const chunkBlob = item.file.slice(startOffset, endOffset);
+
+              setPublishProgress({
+                current: overallStep,
+                total: grandTotalSteps,
+                percent: Math.min(
+                  99,
+                  Math.round(((overallStep - 1 + endOffset / fileSize) / grandTotalSteps) * 100)
+                ),
+                statusText: `[Page ${pIdx + 1}/${totalPages}: ${targetPage.name}] កំពុង Upload វីដេអូ Chunk ${chunkIdx + 1}/${totalChunks} (${Math.round((endOffset / fileSize) * 100)}%)...`,
+              });
 
               const chunkForm = new FormData();
               chunkForm.append("action", "resumable_transfer");
@@ -510,12 +554,31 @@ export default function StoryBatchPublisherTab({
                 method: "POST",
                 body: chunkForm,
               });
-              const transferData = await transferRes.json();
+              const transferText = await transferRes.text();
+              let transferData: any = {};
+              try {
+                transferData = JSON.parse(transferText);
+              } catch {
+                throw new Error(transferText.slice(0, 120) || `Chunk HTTP ${transferRes.status}`);
+              }
               if (!transferRes.ok || transferData.error) {
-                throw new Error(transferData?.error?.message || "Chunk transfer error");
+                throw new Error(transferData?.error?.message || transferData?.error || "Chunk transfer error");
               }
               chunkIdx++;
-              startOffset = endOffset;
+
+              const nextStart = Number(transferData.start_offset);
+              const nextEnd = Number(transferData.end_offset);
+              if (
+                (!Number.isNaN(nextStart) && !Number.isNaN(nextEnd) && nextStart === nextEnd) ||
+                (!Number.isNaN(nextStart) && nextStart >= fileSize) ||
+                endOffset >= fileSize
+              ) {
+                break;
+              }
+              startOffset = !Number.isNaN(nextStart) && nextStart > startOffset ? nextStart : endOffset;
+              if (!Number.isNaN(nextEnd) && nextEnd > startOffset) {
+                fbEndOffset = nextEnd;
+              }
             }
 
             const finishRes = await fetch("/api/video-publisher", {
@@ -529,11 +592,17 @@ export default function StoryBatchPublisherTab({
                 description: item.caption || "",
               }),
             });
-            const finishData = await finishRes.json();
-            if (!finishRes.ok || !finishData.success) {
-              throw new Error(finishData?.error?.message || "Failed to finish video post");
+            const finishText = await finishRes.text();
+            let finishData: any = {};
+            try {
+              finishData = JSON.parse(finishText);
+            } catch {
+              throw new Error(finishText.slice(0, 120) || `Finish HTTP ${finishRes.status}`);
             }
-            finalPostId = finishData.videoId || finishData.id;
+            if (!finishRes.ok || (!finishData.success && !finishData.id && !finishData.videoId)) {
+              throw new Error(finishData?.error?.message || finishData?.error || "Failed to finish video post");
+            }
+            finalPostId = finishData.videoId || finishData.id || initVideoId;
 
           // C. DIRECT UPLOAD FOR PHOTOS OR SMALL FILES (< 3MB)
           } else {
