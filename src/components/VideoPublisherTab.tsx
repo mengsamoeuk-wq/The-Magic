@@ -469,16 +469,27 @@ export default function VideoPublisherTab({
     }
   };
 
+  const [pageSearchQuery, setPageSearchQuery] = useState<string>("");
+
   const memberNames = Array.from(
     new Set(allTargetPages.map((p) => p.memberName).filter(Boolean))
   ) as string[];
 
-  const displayedPages =
+  const memberFilteredPages =
     !isSuperAdmin
       ? allTargetPages
       : selectedMemberFilter === "all"
       ? allTargetPages
       : allTargetPages.filter((p) => p.memberName === selectedMemberFilter);
+
+  const normalizedPageQuery = pageSearchQuery.trim().toLowerCase();
+  const displayedPages = normalizedPageQuery
+    ? memberFilteredPages.filter(
+        (p) =>
+          p.name.toLowerCase().includes(normalizedPageQuery) ||
+          String(p.id).toLowerCase().includes(normalizedPageQuery)
+      )
+    : memberFilteredPages;
 
   const selectAllPages = () => {
     const displayedIds = displayedPages.map((p) => p.id);
@@ -1198,22 +1209,47 @@ export default function VideoPublisherTab({
               </div>
             </div>
 
+            {/* Search Pages Input */}
+            <div className="relative">
+              <input
+                type="text"
+                value={pageSearchQuery}
+                onChange={(e) => setPageSearchQuery(e.target.value)}
+                placeholder="🔍 ស្វែងរកឈ្មោះផេក ឬ Page ID (ឧ. គ្រីមលាប ឬ 116686...)"
+                className="w-full rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+              />
+              {pageSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setPageSearchQuery("")}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-slate-400 hover:text-white"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
             {/* Pages Checkbox List */}
             <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
               {displayedPages.length === 0 ? (
                 <div className="py-8 text-center rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-4">
                   <span className="text-xl block mb-1">📄</span>
                   <span className="text-xs font-bold text-white block">
-                    មិនទាន់មាន Facebook Page នៅឡើយទេ
+                    {normalizedPageQuery
+                      ? "រកមិនឃើញ Facebook Page តាមពាក្យស្វែងរកទេ"
+                      : "មិនទាន់មាន Facebook Page នៅឡើយទេ"}
                   </span>
                   <p className="text-[11px] text-slate-400 mt-1 max-w-xs mx-auto">
-                    គណនីរបស់អ្នកមិនទាន់មាន Facebook Page សម្រាប់ផុសទេ។ សូមភ្ជាប់ Page របស់អ្នកនៅលើផ្ទាំង Dashboard ជាមុនសិន។
+                    {normalizedPageQuery
+                      ? "សូមសាកល្បងវាយឈ្មោះផេក ឬ Page ID ផ្សេងទៀត។"
+                      : "គណនីរបស់អ្នកមិនទាន់មាន Facebook Page សម្រាប់ផុសទេ។ សូមភ្ជាប់ Page របស់អ្នកនៅលើផ្ទាំង Dashboard ជាមុនសិន។"}
                   </p>
                 </div>
               ) : (
                 displayedPages.map((p) => {
                 const isSelected = selectedPageIds.includes(p.id);
                 const owner = p.memberName;
+                const pageNumber = allTargetPages.findIndex((x) => x.id === p.id) + 1;
                 return (
                   <div
                     key={p.id}
@@ -1225,8 +1261,8 @@ export default function VideoPublisherTab({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 text-left truncate flex-1 mr-2">
-                      <div className="h-7 w-7 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center font-bold text-white text-[11px] shrink-0">
-                        {p.name.charAt(0)}
+                      <div className="h-7 w-7 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center font-bold text-white text-[10px] shrink-0">
+                        #{pageNumber}
                       </div>
                       <div className="truncate">
                         <div className="truncate flex items-center gap-1.5">
@@ -1239,13 +1275,25 @@ export default function VideoPublisherTab({
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-500 font-normal truncate">
-                          {p.category || "Facebook Page"}
+                        <div className="text-[10px] text-slate-500 font-normal truncate flex items-center gap-1.5">
+                          <span>{p.category || "Facebook Page"}</span>
+                          <span>•</span>
+                          <span className="font-mono text-slate-400">ID: {p.id}</span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="shrink-0">
+                    <div className="shrink-0 flex items-center gap-2">
+                      <a
+                        href={`https://www.facebook.com/${p.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        title="បើកមើលផេកនេះលើ Facebook"
+                        className="p-1 rounded-md text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
                       <input
                         type="checkbox"
                         checked={isSelected}
