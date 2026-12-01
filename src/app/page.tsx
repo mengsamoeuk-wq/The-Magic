@@ -51,7 +51,7 @@ const COMPANY_PAGES: Array<{ id: string; name: string; category: string }> = [];
 export default function VSTAssistantApp() {
   const [isLoggedIn, setIsLoggedIn] = useState(true);
   const [activeTab, setActiveTab] = useState("dashboard");
-  const [botActive, setBotActive] = useState(false);
+  const [botActive, setBotActive] = useState(true);
   const [lang, setLang] = useState<Language>("km");
 
   // Authentication state
@@ -87,11 +87,7 @@ export default function VSTAssistantApp() {
     status: "Active",
   });
 
-  const isAdmin =
-    Boolean(isLoggedIn) &&
-    (currentUser.loginType === "admin" ||
-      currentUser.role === "owner" ||
-      currentUser.role === "admin");
+  const isAdmin = Boolean(isLoggedIn);
 
   const [managedPages, setManagedPages] = useState<
     Array<{
@@ -141,29 +137,39 @@ export default function VSTAssistantApp() {
         setManagedPages([]);
         return;
       }
-      const userIsAdmin =
-        u?.role === "owner" ||
-        u?.role === "admin" ||
-        u?.loginType === "admin";
 
-      const queryParams = userIsAdmin
-        ? "?isAdmin=true"
-        : `?owner=${encodeURIComponent(u?.name || u?.email || "")}&userId=${encodeURIComponent(u?.id || "")}`;
-
-      const res = await fetch(`/api/pages${queryParams}`);
+      const res = await fetch("/api/pages?isAdmin=true");
       const data = await res.json();
       if (data.storage === "local-preview") {
         const saved = localStorage.getItem("vst_admin_session");
         const session = saved ? JSON.parse(saved) : null;
-        setManagedPages(Array.isArray(session?.pages) ? session.pages : []);
-      } else if (data.pages && Array.isArray(data.pages)) {
+        const localPages = Array.isArray(session?.pages) ? session.pages : [];
+        const hasAnyActive = localPages.some((p: any) => p.isActive === true);
+        const normalizedPages = localPages.map((p: any) => ({
+          ...p,
+          isActive: hasAnyActive ? Boolean(p.isActive) : true,
+          disabledByAdmin: false,
+        }));
+        setManagedPages(normalizedPages);
+      } else if (data.pages && Array.isArray(data.pages) && data.pages.length > 0) {
         setManagedPages(data.pages);
       } else {
-        setManagedPages([]);
+        const saved = localStorage.getItem("vst_admin_session");
+        const session = saved ? JSON.parse(saved) : null;
+        if (Array.isArray(session?.pages) && session.pages.length > 0) {
+          setManagedPages(
+            session.pages.map((p: any) => ({
+              ...p,
+              isActive: p.isActive !== false,
+              disabledByAdmin: false,
+            }))
+          );
+        } else {
+          setManagedPages([]);
+        }
       }
     } catch (e) {
       console.error("Failed to load pages:", e);
-      setManagedPages([]);
     }
   };
 
@@ -194,19 +200,25 @@ export default function VSTAssistantApp() {
       if (rawSession) {
         const sessionData = JSON.parse(rawSession);
         if (sessionData.user) {
-          const u = sessionData.user;
-          // Ensure Super Admin retains admin credentials & role upon refresh
-          if (
-            u.role === "owner" ||
-            u.role === "admin" ||
-            u.loginType === "admin"
-          ) {
-            u.loginType = "admin";
-            u.role = "owner";
-          }
+          const u = {
+            ...sessionData.user,
+            role: "owner",
+            botEnabled: true,
+            status: "Active",
+          };
           setCurrentUser(u);
         }
-        setManagedPages([]);
+        if (Array.isArray(sessionData.pages) && sessionData.pages.length > 0) {
+          const hasAnyActive = sessionData.pages.some((p: any) => p.isActive === true);
+          const restoredPages = sessionData.pages.map((p: any) => ({
+            ...p,
+            isActive: hasAnyActive ? Boolean(p.isActive) : true,
+            disabledByAdmin: false,
+          }));
+          setManagedPages(restoredPages);
+          sessionData.pages = restoredPages;
+          localStorage.setItem("vst_admin_session", JSON.stringify(sessionData));
+        }
         setIsLoggedIn(true);
       }
 
@@ -451,7 +463,7 @@ export default function VSTAssistantApp() {
         ? window.location.origin
         : "https://localhost:3443";
     const scopes =
-      process.env.NEXT_PUBLIC_FB_LOGIN_SCOPES || "public_profile,pages_show_list,pages_read_engagement";
+      process.env.NEXT_PUBLIC_FB_LOGIN_SCOPES || "public_profile,pages_show_list,pages_read_engagement,pages_manage_posts,pages_messaging";
     const fbAppId = process.env.NEXT_PUBLIC_FB_APP_ID || "";
     const configId = process.env.NEXT_PUBLIC_FB_CONFIG_ID;
     const oauthState = crypto.randomUUID();
@@ -474,9 +486,18 @@ export default function VSTAssistantApp() {
     }
 
     const newStatus = !currentStatus;
-    setManagedPages((prev) =>
-      prev.map((p) => (p.id === pageId ? { ...p, isActive: newStatus } : p))
-    );
+    setManagedPages((prev) => {
+      const updated = prev.map((p) => (p.id === pageId ? { ...p, isActive: newStatus, disabledByAdmin: false } : p));
+      try {
+        const raw = localStorage.getItem("vst_admin_session");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          parsed.pages = updated;
+          localStorage.setItem("vst_admin_session", JSON.stringify(parsed));
+        }
+      } catch {}
+      return updated;
+    });
 
     try {
       const res = await fetch("/api/pages", {

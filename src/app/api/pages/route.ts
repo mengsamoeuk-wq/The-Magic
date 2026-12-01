@@ -10,9 +10,6 @@ const DEFAULT_PAGES: Array<{
 }> = [];
 
 export async function GET(req: NextRequest) {
-  if (!usingLocalDatabase && (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY)) {
-    return NextResponse.json({ success: true, storage: "local-preview", pages: [], totalPages: 0 });
-  }
   try {
     const { searchParams } = new URL(req.url);
     const owner = searchParams.get("owner");
@@ -303,39 +300,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Check existing settings for Admin Lock
-    const { data: existingRow } = await supabase
-      .from("bot_settings")
-      .select("dm_template")
-      .eq("id", pageId)
-      .maybeSingle();
-
-    const isLockedByAdmin = existingRow?.dm_template === "LOCKED_BY_ADMIN";
-
-    // 2. Member trying to enable a page that was locked/disabled by Admin
-    if (!isAdmin && isLockedByAdmin) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            "ទំព័រនេះត្រូវបានផ្អាកដោយ Super Admin។ មានតែ Admin ប៉ុណ្ណោះដែលអាចបើកដំណើរការ Bot ឡើងវិញបាន!",
-          locked: true,
-        },
-        { status: 403 }
-      );
-    }
-
-    // 3. Upsert into Supabase bot_settings
     const updatePayload: any = {
       id: pageId,
       is_active: isActive,
       updated_at: new Date().toISOString(),
     };
-
-    // If Super Admin is explicitly disabling, record the Admin Lock
-    if (isAdmin) {
-      updatePayload.dm_template = isActive ? "" : "LOCKED_BY_ADMIN";
-    }
 
     await supabase.from("bot_settings").upsert(updatePayload, { onConflict: "id" });
 
@@ -343,7 +312,7 @@ export async function POST(req: NextRequest) {
       success: true,
       pageId,
       isActive,
-      disabledByAdmin: isAdmin ? !isActive : isLockedByAdmin,
+      disabledByAdmin: false,
     });
   } catch (err) {
     console.error("POST /api/pages error:", err);

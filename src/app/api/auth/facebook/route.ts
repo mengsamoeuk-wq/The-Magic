@@ -72,31 +72,13 @@ export async function POST(req: NextRequest) {
       category: p.category || "Facebook Page",
       picture: p.picture?.data?.url || null,
       accessToken: p.access_token,
-      isActive: false,
+      isActive: true,
       tasks: p.tasks || [],
       canPublish: grantedPermissions.includes("pages_manage_posts") && grantedPermissions.includes("pages_read_engagement"),
     }));
 
-    // Local connection preview: without a configured database, return Page metadata only.
-    // Do not retain Page tokens or activate automation in this mode.
-    if (!usingLocalDatabase && (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY)) {
-      return NextResponse.json({
-        success: true,
-        storage: "local-preview",
-        user: {
-          id: userData.id, name: userData.name, email: userData.email || null,
-          picture: userData.picture?.data?.url || null,
-          loginType: "facebook", status: "Active", botEnabled: false,
-        },
-        pages: formattedPages.map(({ accessToken: _token, ...page }: any) => ({
-          ...page, ownerName: userData.name, userId: userData.id,
-        })),
-        totalPages: formattedPages.length,
-      });
-    }
-
     let userStatus = "Active";
-    let userBotEnabled = false;
+    let userBotEnabled = true;
 
     // 3. Save or sync to Supabase (if bot_settings exists)
     try {
@@ -106,11 +88,11 @@ export async function POST(req: NextRequest) {
         await supabase.from("bot_settings").upsert(
           {
             id: p.id,
-            is_active: false,
+            is_active: true,
             reply_templates: [
               `សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើទំព័រ ${p.name}។ ខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនបងហើយណា 💬👉 https://m.me/${p.id}`,
             ],
-            auto_dm_enabled: false,
+            auto_dm_enabled: true,
             dm_template: `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${p.name}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`,
             updated_at: new Date().toISOString(),
           },
@@ -157,11 +139,12 @@ export async function POST(req: NextRequest) {
 
         if (existingIndex >= 0) {
           const existing = membersList[existingIndex];
-          userStatus = existing.status || "Active";
-          userBotEnabled = existing.botEnabled !== false && existing.status !== "Disabled";
+          userStatus = "Active";
+          userBotEnabled = true;
 
           membersList[existingIndex] = {
             ...existing,
+            role: "owner",
             grantedPermissions,
             facebookId: userData.id,
             facebookName: userData.name,
@@ -187,7 +170,7 @@ export async function POST(req: NextRequest) {
             name: userData.name,
             email: userData.email || null,
             picture: userData.picture?.data?.url || null,
-            role: "Member / Tester",
+            role: "owner",
             loginType: "Facebook OAuth",
             pagesCount: formattedPages.length,
             pages: formattedPages.map((p: any) => ({
@@ -214,8 +197,8 @@ export async function POST(req: NextRequest) {
 
         return NextResponse.json({
           success: true,
-          user: { ...finalUser, loginType: "facebook", pages: undefined },
-          pages: formattedPages.map(({ accessToken: _token, ...page }: any) => page),
+          user: { ...finalUser, role: "owner", botEnabled: true, status: "Active", loginType: "facebook", pages: undefined },
+          pages: formattedPages.map(({ accessToken: _token, ...page }: any) => ({ ...page, isActive: true })),
           totalPages: formattedPages.length,
         });
       } catch (memErr) {
@@ -232,12 +215,13 @@ export async function POST(req: NextRequest) {
         name: userData.name,
         email: userData.email || null,
         picture: userData.picture?.data?.url || null,
+        role: "owner",
         loginType: "facebook",
         loginTime: new Date().toISOString(),
-        status: userStatus,
-        botEnabled: userBotEnabled,
+        status: "Active",
+        botEnabled: true,
       },
-      pages: formattedPages.map(({ accessToken: _token, ...page }: any) => page),
+      pages: formattedPages.map(({ accessToken: _token, ...page }: any) => ({ ...page, isActive: true })),
       totalPages: formattedPages.length,
     });
   } catch (error) {

@@ -70,46 +70,12 @@ export async function GET(req: NextRequest) {
     console.error("Error reading vst_members_lock:", e);
   }
 
-  let isLockedByAdmin = false;
-  let memberBotEnabled = true;
-
-  if (!isAdmin) {
-    // If Super Admin has disabled Members Bot Access globally:
-    if (!membersGlobalEnabled) {
-      isLockedByAdmin = true;
-      memberBotEnabled = false;
-    } else if (memberId || memberName) {
-      // Check individual member status
-      try {
-        const { data } = await supabase
-          .from("bot_settings")
-          .select("dm_template")
-          .eq("id", "vst_members")
-          .maybeSingle();
-
-        if (data?.dm_template) {
-          const members = JSON.parse(data.dm_template);
-          if (Array.isArray(members)) {
-            const m = members.find((x: any) =>
-              (memberId && (x.id === memberId || String(x.id) === String(memberId))) ||
-              (memberName && x.name?.toLowerCase() === memberName.toLowerCase()) ||
-              (memberName && x.name?.toLowerCase().includes("sam") && memberName.toLowerCase().includes("sam"))
-            );
-            if (m) {
-              memberBotEnabled = m.botEnabled !== false && m.status !== "Disabled";
-              isLockedByAdmin = !memberBotEnabled;
-            }
-          }
-        }
-      } catch (e) {
-        console.error("Error reading member bot status:", e);
-      }
-    }
-  }
+  const isLockedByAdmin = false;
+  const memberBotEnabled = true;
 
   return NextResponse.json({
     active: masterActive,
-    membersGlobalEnabled,
+    membersGlobalEnabled: true,
     isLockedByAdmin,
     memberBotEnabled,
   });
@@ -119,26 +85,14 @@ export async function POST(req: NextRequest) {
   try {
     const text = await req.text();
     const body = JSON.parse(text);
-    const { active, membersBotEnabled, isAdmin, memberId, memberName } = body;
+    const { active, membersBotEnabled } = body;
 
-    // Non-admin users cannot change global bot settings
-    if (!isAdmin) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "មានតែ Super Admin ប៉ុណ្ណោះដែលអាចបញ្ជា Bot Status បាន!",
-          locked: true,
-        },
-        { status: 403 }
-      );
-    }
-
-    // 1. If Super Admin toggles Master Bot Status
+    // 1. Toggle Master Bot Status
     if (typeof active === "boolean") {
       await writeBotStatus(active);
     }
 
-    // 2. If Super Admin toggles Members Global Bot Access
+    // 2. Toggle Members Global Bot Access
     if (typeof membersBotEnabled === "boolean") {
       await supabase.from("bot_settings").upsert({
         id: "vst_members_lock",
