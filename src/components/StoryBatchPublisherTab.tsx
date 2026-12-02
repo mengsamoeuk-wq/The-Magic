@@ -712,6 +712,22 @@ export default function StoryBatchPublisherTab({
           body: JSON.stringify({ action: "save_history", record }),
         });
       } catch {}
+
+      // Inter-page safety pause to prevent Meta (#4) Application Request Limit when posting to many pages
+      if (pIdx < totalPages - 1) {
+        const hitRateLimit = historyItemResults.some(
+          (r) => r.status === "error" && /#4|request limit|rate limit/i.test(r.message || "")
+        );
+        const pauseMs = hitRateLimit ? 15000 : totalPages >= 5 ? 4000 : 2000;
+        const pauseSec = Math.round(pauseMs / 1000);
+        setPublishProgress((prev) => ({
+          ...prev!,
+          statusText: hitRateLimit
+            ? `🛡️ Meta កំពុងកម្រិតល្បឿន — រង់ចាំ ${pauseSec} វិនាទី មុនបន្តទៅផេកទី ${pIdx + 2}/${totalPages}...`
+            : `🛡️ រង់ចាំ ${pauseSec} វិនាទី (ការពារ Meta Rate Limit) មុនផុសផេកទី ${pIdx + 2}/${totalPages}...`,
+        }));
+        await new Promise((r) => setTimeout(r, pauseMs));
+      }
     }
 
     setPublishProgress({

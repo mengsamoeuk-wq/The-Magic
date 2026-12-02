@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { replyToComment, sendPrivateReply } from "@/lib/facebook";
-import { supabase } from "@/lib/supabase";
+import { database as supabase } from "@/lib/server-database";
 import { generateSmartCommentReply } from "@/lib/gemini";
 import { readFile } from "fs/promises";
 import path from "path";
@@ -173,7 +173,12 @@ function getCommentReply(pageId: string, pageName: string, senderName?: string, 
 
   const pool = customTemplates && customTemplates.length > 0 ? customTemplates : defaultTemplates;
   const picked = pool[Math.floor(Math.random() * pool.length)];
-  return picked.replace(/{name}/g, mentionTag);
+  const pageLink = `https://m.me/${pageId}`;
+  return picked
+    .replace(/{name}/g, mentionTag)
+    .replace(/{pageName}/g, pageName || "គ្រីមជប៉ុន The Magic")
+    .replace(/{pageLink}/g, pageLink)
+    .replace(/https?:\/\/m\.me\/page\b/gi, pageLink);
 }
 
 export async function GET(req: NextRequest) {
@@ -345,7 +350,11 @@ export async function POST(req: NextRequest) {
                     const dmTextTemplate =
                       pageConfig.dmTemplate ||
                       `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${pageConfig.pageName}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`;
-                    const dmMessage = dmTextTemplate.replace(/{name}/g, displayName);
+                    const dmMessage = dmTextTemplate
+                      .replace(/{name}/g, displayName)
+                      .replace(/{pageName}/g, pageConfig.pageName || "គ្រីមជប៉ុន The Magic")
+                      .replace(/{pageLink}/g, `https://m.me/${pageId}`)
+                      .replace(/https?:\/\/m\.me\/page\b/gi, `https://m.me/${pageId}`);
 
                     const dmRes = await sendPrivateReply({
                       pageAccessToken: pageConfig.token,

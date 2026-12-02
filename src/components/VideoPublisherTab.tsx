@@ -898,6 +898,16 @@ export default function VideoPublisherTab({
                   });
                 }
               }
+
+              // Inter-page safety pause to prevent Meta (#4) rate limit
+              if (i < remainingItems.length - 1) {
+                setPublishProgress({
+                  total: pageCaptions.length,
+                  completed: 2 + i,
+                  status: `🛡️ រង់ចាំ 4 វិនាទី (ការពារ Meta Rate Limit) មុនផុសផេកបន្ទាប់...`,
+                });
+                await new Promise((r) => setTimeout(r, 4000));
+              }
             }
           }
         } catch (firstErr: any) {

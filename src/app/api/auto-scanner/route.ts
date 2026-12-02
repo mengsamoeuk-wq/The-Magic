@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { replyToComment, sendPrivateReply } from "@/lib/facebook";
-import { supabase } from "@/lib/supabase";
+import { database as supabase } from "@/lib/server-database";
 import { generateSmartCommentReply } from "@/lib/gemini";
 
 const DEFAULT_PAGE_ID = process.env.FB_DEFAULT_PAGE_ID || "";
@@ -94,13 +94,20 @@ export async function GET(req: NextRequest) {
       name: string;
       accessToken: string;
       isActive: boolean;
-      replyTemplate?: string;
+      replyTemplates?: string[];
       dmTemplate?: string;
       autoDm?: boolean;
       aiReplyEnabled?: boolean;
     }> = [];
 
+    const defaultTemplatesList: string[] = Array.isArray(settingsMap.get("default")?.reply_templates)
+      ? settingsMap.get("default").reply_templates.filter((t: any) => typeof t === "string" && t.trim())
+      : [];
+
     if (DEFAULT_PAGE_ID && DEFAULT_PAGE_TOKEN) {
+      const defPageTemplates: string[] = Array.isArray(settingsMap.get(DEFAULT_PAGE_ID)?.reply_templates)
+        ? settingsMap.get(DEFAULT_PAGE_ID).reply_templates.filter((t: any) => typeof t === "string" && t.trim())
+        : [];
       pagesToScan.push({
         id: DEFAULT_PAGE_ID,
         name: "Default Page",
@@ -108,9 +115,7 @@ export async function GET(req: NextRequest) {
         isActive: settingsMap.has(DEFAULT_PAGE_ID)
           ? settingsMap.get(DEFAULT_PAGE_ID).is_active !== false
           : true,
-        replyTemplate:
-          settingsMap.get(DEFAULT_PAGE_ID)?.reply_templates?.[0] ||
-          settingsMap.get("default")?.reply_templates?.[0],
+        replyTemplates: defPageTemplates.length > 0 ? defPageTemplates : defaultTemplatesList,
         dmTemplate:
           settingsMap.get(DEFAULT_PAGE_ID)?.dm_template ||
           settingsMap.get("default")?.dm_template,
@@ -129,17 +134,24 @@ export async function GET(req: NextRequest) {
       if (mp.id === DEFAULT_PAGE_ID) continue; // avoid duplicate
       const pageSetting = settingsMap.get(mp.id);
       const isPageActive = pageSetting ? pageSetting.is_active !== false : true;
+      const pageTemplates: string[] = Array.isArray(pageSetting?.reply_templates)
+        ? pageSetting.reply_templates.filter((t: any) => typeof t === "string" && t.trim())
+        : [];
       if (mp.accessToken) {
         pagesToScan.push({
           id: mp.id,
           name: mp.name,
           accessToken: mp.accessToken,
           isActive: isPageActive,
-          replyTemplate:
-            pageSetting?.reply_templates?.[0] ||
-            `សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើទំព័រ ${mp.name}។ ខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនបងហើយណា 💬👉 https://m.me/${mp.id}`,
+          replyTemplates:
+            pageTemplates.length > 0
+              ? pageTemplates
+              : defaultTemplatesList.length > 0
+              ? defaultTemplatesList
+              : [`សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើទំព័រ ${mp.name}។ ខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនបងហើយណា 💬👉 https://m.me/${mp.id}`],
           dmTemplate:
             pageSetting?.dm_template ||
+            settingsMap.get("default")?.dm_template ||
             `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${mp.name}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`,
           autoDm: pageSetting?.auto_dm_enabled !== false,
           aiReplyEnabled:
@@ -155,193 +167,215 @@ export async function GET(req: NextRequest) {
     const allActivities: CommentActivity[] = [];
     let repliesSent = 0;
     let totalComments = 0;
+    const seenCommentIds = new Set<string>();
 
-    // 3. Scan each active page
-    for (const page of pagesToScan) {
-      // Respect per-page ON/OFF switch
-      if (!page.isActive) {
-        console.log(`[Auto-Scanner] Skipping page ${page.name} (${page.id}) - Bot is toggled OFF.`);
-        continue;
+    // Preload already-replied comment IDs from Supabase for fast deduplication
+    try {
+      const { data: existingComments } = await supabase
+        .from("comments")
+        .select("id")
+        .limit(1000);
+      if (Array.isArray(existingComments)) {
+        existingComments.forEach((row: any) => {
+          if (row?.id) repliedCommentIds.add(String(row.id));
+        });
       }
+    } catch {}
 
-      try {
-        const postsList: any[] = [];
+    // 3. Scan active pages in parallel batches (Feed + Videos + Reels)
+    const activePagesToScan = pagesToScan.filter((p) => p.isActive);
+    const BATCH_SIZE = 6;
 
-        try {
-          const feedRes = await fetch(
-            `https://graph.facebook.com/v21.0/${page.id}/feed?fields=id,permalink_url,comments{id,message,from,created_time,comments{id,message,from,created_time}}&limit=10&access_token=${page.accessToken}`,
-            { cache: "no-store" }
-          );
-          const feedData = await feedRes.json();
-          if (feedData.error) {
-            const errCode = feedData.error.code;
-            if (errCode === 4 || errCode === 17 || errCode === 32 || errCode === 613) {
-              console.warn(`[Auto-Scanner] Meta rate limit detected (${feedData.error.message}). Halting scanner to let rate limit cool down.`);
-              break;
-            }
-          }
-          if (feedData.data && Array.isArray(feedData.data)) {
-            postsList.push(...feedData.data);
-          }
-        } catch {}
-
-        if (postsList.length === 0) {
+    for (let b = 0; b < activePagesToScan.length; b += BATCH_SIZE) {
+      const batch = activePagesToScan.slice(b, b + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async (page) => {
           try {
-            const fallbackRes = await fetch(
-              `https://graph.facebook.com/v21.0/${page.id}/posts?fields=id,permalink_url,comments{id,message,from,created_time,comments{id,message,from,created_time}}&limit=10&access_token=${page.accessToken}`,
-              { cache: "no-store" }
-            );
-            const fallbackData = await fallbackRes.json();
-            if (fallbackData.error) {
-              const errCode = fallbackData.error.code;
-              if (errCode === 4 || errCode === 17 || errCode === 32 || errCode === 613) {
-                console.warn(`[Auto-Scanner] Meta rate limit detected on fallback (${fallbackData.error.message}). Halting scanner.`);
-                break;
-              }
+            const fields = "id,permalink_url,comments.limit(50){id,message,from,created_time,comments{id,message,from,created_time}}";
+            const [feedRes, videosRes, reelsRes] = await Promise.all([
+              fetch(
+                `https://graph.facebook.com/v21.0/${page.id}/feed?fields=${fields}&limit=30&access_token=${page.accessToken}`,
+                { cache: "no-store" }
+              ).then((r) => r.json()).catch(() => ({})),
+              fetch(
+                `https://graph.facebook.com/v21.0/${page.id}/videos?fields=${fields}&limit=30&access_token=${page.accessToken}`,
+                { cache: "no-store" }
+              ).then((r) => r.json()).catch(() => ({})),
+              fetch(
+                `https://graph.facebook.com/v21.0/${page.id}/video_reels?fields=${fields}&limit=30&access_token=${page.accessToken}`,
+                { cache: "no-store" }
+              ).then((r) => r.json()).catch(() => ({})),
+            ]);
+
+            const postsList: any[] = [
+              ...(Array.isArray(feedRes?.data) ? feedRes.data : []),
+              ...(Array.isArray(videosRes?.data) ? videosRes.data : []),
+              ...(Array.isArray(reelsRes?.data) ? reelsRes.data : []),
+            ];
+
+            if (postsList.length === 0) {
+              return;
             }
-            if (fallbackData.data && Array.isArray(fallbackData.data)) {
-              postsList.push(...fallbackData.data);
-            }
-          } catch {}
-        }
 
-        if (postsList.length === 0) {
-          continue;
-        }
+            for (const post of postsList) {
+              if (post.comments && Array.isArray(post.comments.data)) {
+                for (const c of post.comments.data) {
+                  const commentId = c.id;
+                  if (!commentId || seenCommentIds.has(commentId)) continue;
+                  seenCommentIds.add(commentId);
 
-        for (const post of postsList) {
-          if (post.comments && Array.isArray(post.comments.data)) {
-            for (const c of post.comments.data) {
-              totalComments++;
-              const commentId = c.id;
-              const senderId = c.from?.id;
-              const senderName = c.from?.name || "អតិថិជន Facebook";
-              const messageText = c.message || "";
+                  const senderId = c.from?.id;
+                  const senderName = c.from?.name || "អតិថិជន Facebook";
+                  const messageText = (c.message || "").trim();
 
-              // Skip if comment is from page itself
-              if (senderId === page.id) continue;
-
-              // Check if page already replied
-              const pageReplyObj = c.comments?.data?.find(
-                (subC: { from?: { id?: string } }) => subC.from?.id === page.id
-              );
-              const hasAnyReply = Boolean(c.comments?.data && c.comments.data.length > 0);
-              const hasPageReply = Boolean(pageReplyObj) || hasAnyReply || repliedCommentIds.has(commentId);
-              const commentAgeSec = (Date.now() - new Date(c.created_time).getTime()) / 1000;
-
-              // Sync lead into Supabase customers
-              if (senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook") {
-                try {
-                  if (senderId) {
-                    await supabase.from("customers").upsert(
-                      {
-                        fb_user_id: senderId,
-                        name: senderName,
-                        source_page_id: page.id,
-                        last_activity_at: c.created_time || new Date().toISOString(),
-                      },
-                      { onConflict: "fb_user_id" }
-                    );
+                  // Skip if comment is from page itself or is an @followers/@highlight tag or empty sticker from page
+                  if (
+                    senderId === page.id ||
+                    messageText === page.name ||
+                    messageText.toLowerCase().startsWith("@followers") ||
+                    messageText.toLowerCase().startsWith("@highlight")
+                  ) {
+                    continue;
                   }
-                } catch {}
-              }
 
-              // Reply if no reply yet and older than 35s
-              if (!hasPageReply && commentAgeSec > 35) {
-                const userTag = senderId
-                  ? `@[${senderId}]`
-                  : senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
-                  ? `@${senderName}`
-                  : "បង";
+                  totalComments++;
 
-                let replyMessage = "";
-                if (page.aiReplyEnabled) {
-                  try {
-                    const aiReply = await generateSmartCommentReply({
-                      pageName: page.name,
-                      pageId: page.id,
-                      senderName: senderName,
-                      senderId: senderId,
-                      userComment: messageText,
-                    });
-                    if (aiReply) {
-                      replyMessage = aiReply;
-                      console.log(`[Auto-Scanner] Gemini AI generated smart reply for comment ${commentId}: "${replyMessage}"`);
-                    }
-                  } catch (aiErr) {
-                    console.error("[Auto-Scanner] Gemini AI error, falling back to static template:", aiErr);
-                  }
-                }
+                  // Check if page already replied
+                  const pageReplyObj = c.comments?.data?.find(
+                    (subC: { from?: { id?: string } }) => subC.from?.id === page.id
+                  );
+                  const hasAnyReply = Boolean(c.comments?.data && c.comments.data.length > 0);
+                  const hasPageReply = Boolean(pageReplyObj) || hasAnyReply || repliedCommentIds.has(commentId);
 
-                if (!replyMessage) {
-                  const replyTextTemplate =
-                    page.replyTemplate ||
-                    `សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើគ្រីមជប៉ុន The Magic 🇯🇵។ ខ្ញុំបានផ្ញើតម្លៃប្រូម៉ូសិនពិសេសជូនបងក្នុង Inbox រួចហើយណា៎ 💬👉 https://m.me/${page.id}`;
-                  replyMessage = replyTextTemplate.replace(/{name}/g, userTag);
-                }
-
-                const replyRes = await replyToComment({
-                  pageAccessToken: page.accessToken,
-                  commentId: commentId,
-                  message: replyMessage,
-                });
-
-                if (replyRes.id) {
-                  repliedCommentIds.add(commentId);
-                  repliesSent++;
-
-                  // Send Private Reply (DM into Customer Messenger)
-                  if (page.autoDm) {
+                  // Sync lead into Supabase customers
+                  if (senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook") {
                     try {
-                      const dmTextTemplate =
-                        page.dmTemplate ||
-                        `សួស្ដីបង {name}! 🌸 អរគុណដែលបានចាប់អារម្មណ៍លើ【The Magic】គ្រីមម៉ាស្សាសន្លាក់ សរសៃ និងសាច់ដុំ រូបមន្តជប៉ុន 🇯🇵✨\n\n🎁 ប្រូម៉ូសិនពិសេសថ្ងៃនេះ៖\n• ១ ប្រអប់ = $20\n• ទិញ ២ ថែម ១ = $40 (បាន ៣ ប្រអប់)\n• ទិញ ៤ ថែម ២ = $75 (បាន ៦ ប្រអប់)\n\n🚚 ដឹកជញ្ជូនរហ័សទូទាំងប្រទេស! តើបងចង់បានកញ្ចប់មួយណាដែរចាស៎? 💬`;
-                      const dmMessage = dmTextTemplate.replace(/{name}/g, userTag);
-                      await sendPrivateReply({
-                        pageAccessToken: page.accessToken,
-                        commentId: commentId,
-                        message: dmMessage,
-                      });
-                    } catch (dmErr) {
-                      console.error(`Scanner Private Reply error on ${page.name}:`, dmErr);
+                      if (senderId) {
+                        await supabase.from("customers").upsert(
+                          {
+                            fb_user_id: senderId,
+                            name: senderName,
+                            source_page_id: page.id,
+                            last_activity_at: c.created_time || new Date().toISOString(),
+                          },
+                          { onConflict: "fb_user_id" }
+                        );
+                      }
+                    } catch {}
+                  }
+
+                  // Reply immediately if no reply yet (including sticker/photo comments)
+                  if (!hasPageReply) {
+                    const userTag = senderId
+                      ? `@[${senderId}]`
+                      : senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
+                      ? `@${senderName}`
+                      : "បង";
+
+                    let replyMessage = "";
+                    if (page.aiReplyEnabled) {
+                      try {
+                        const aiReply = await generateSmartCommentReply({
+                          pageName: page.name,
+                          pageId: page.id,
+                          senderName: senderName,
+                          senderId: senderId,
+                          userComment: messageText,
+                        });
+                        if (aiReply) {
+                          replyMessage = aiReply;
+                        }
+                      } catch (aiErr) {
+                        console.error("[Auto-Scanner] Gemini AI error, falling back to static template:", aiErr);
+                      }
+                    }
+
+                    const pageLink = `https://m.me/${page.id}`;
+                    if (!replyMessage) {
+                      const pool =
+                        page.replyTemplates && page.replyTemplates.length > 0
+                          ? page.replyTemplates
+                          : [`សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើគ្រីមជប៉ុន The Magic 🇯🇵។ ខ្ញុំបានផ្ញើតម្លៃប្រូម៉ូសិនពិសេសជូនបងក្នុង Inbox រួចហើយណា៎ 💬👉 ${pageLink}`];
+                      const replyTextTemplate = pool[Math.floor(Math.random() * pool.length)];
+                      replyMessage = replyTextTemplate
+                        .replace(/{name}/g, userTag)
+                        .replace(/{pageName}/g, page.name || "គ្រីមជប៉ុន The Magic")
+                        .replace(/{pageLink}/g, pageLink)
+                        .replace(/https?:\/\/m\.me\/page\b/gi, pageLink);
+                    }
+
+                    const replyRes = await replyToComment({
+                      pageAccessToken: page.accessToken,
+                      commentId: commentId,
+                      message: replyMessage,
+                    });
+
+                    if (replyRes.id) {
+                      repliedCommentIds.add(commentId);
+                      repliesSent++;
+
+                      // Send Private Reply (DM into Customer Messenger)
+                      if (page.autoDm) {
+                        try {
+                          const displayName =
+                            senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
+                              ? senderName
+                              : "បង";
+                          const dmTextTemplate =
+                            page.dmTemplate ||
+                            `សួស្ដីបង {name}! 🌸 អរគុណដែលបានចាប់អារម្មណ៍លើ【The Magic】គ្រីមម៉ាស្សាសន្លាក់ សរសៃ និងសាច់ដុំ រូបមន្តជប៉ុន 🇯🇵✨\n\n🎁 ប្រូម៉ូសិនពិសេសថ្ងៃនេះ៖\n• ១ ប្រអប់ = $20\n• ទិញ ២ ថែម ១ = $40 (បាន ៣ ប្រអប់)\n• ទិញ ៤ ថែម ២ = $75 (បាន ៦ ប្រអប់)\n\n🚚 ដឹកជញ្ជូនរហ័សទូទាំងប្រទេស! តើបងចង់បានកញ្ចប់មួយណាដែរចាស៎? 💬`;
+                          const dmMessage = dmTextTemplate
+                            .replace(/{name}/g, displayName)
+                            .replace(/{pageName}/g, page.name || "គ្រីមជប៉ុន The Magic")
+                            .replace(/{pageLink}/g, pageLink)
+                            .replace(/https?:\/\/m\.me\/page\b/gi, pageLink);
+                          await sendPrivateReply({
+                            pageAccessToken: page.accessToken,
+                            commentId: commentId,
+                            message: dmMessage,
+                          });
+                        } catch (dmErr) {
+                          console.error(`Scanner Private Reply error on ${page.name}:`, dmErr);
+                        }
+                      }
+
+                      // Save to Supabase comments
+                      try {
+                        await supabase.from("comments").upsert({
+                          id: commentId,
+                          post_id: post.id,
+                          fb_user_id: senderId || null,
+                          sender_name: senderName,
+                          message: messageText,
+                          reply_message: replyMessage,
+                          created_time: c.created_time,
+                          permalink: post.permalink_url,
+                        });
+                      } catch {}
                     }
                   }
 
-                  // Save to Supabase comments
-                  try {
-                    await supabase.from("comments").upsert({
-                      id: commentId,
-                      post_id: post.id,
-                      fb_user_id: senderId || null,
-                      sender_name: senderName,
-                      message: messageText,
-                      reply_message: replyMessage,
-                      created_time: c.created_time,
-                      permalink: post.permalink_url,
-                    });
-                  } catch {}
+                  allActivities.push({
+                    commentId,
+                    postId: post.id,
+                    pageId: page.id,
+                    pageName: page.name,
+                    senderName,
+                    senderId,
+                    message: messageText,
+                    createdTime: c.created_time,
+                    hasReplied: hasPageReply || repliedCommentIds.has(commentId),
+                    replyText: pageReplyObj?.message || (repliedCommentIds.has(commentId) ? "បានឆ្លើយតបដោយ Bot" : undefined),
+                    permalink: post.permalink_url,
+                  });
                 }
               }
-
-              allActivities.push({
-                commentId,
-                postId: post.id,
-                pageId: page.id,
-                pageName: page.name,
-                senderName,
-                senderId,
-                message: messageText,
-                createdTime: c.created_time,
-                hasReplied: hasPageReply || repliedCommentIds.has(commentId),
-                replyText: pageReplyObj?.message || (repliedCommentIds.has(commentId) ? "បានឆ្លើយតបដោយ Bot" : undefined),
-                permalink: post.permalink_url,
-              });
             }
+          } catch (pageErr) {
+            console.error(`Error scanning page ${page.name} (${page.id}):`, pageErr);
           }
-        }
-      } catch (pageErr) {
-        console.error(`Error scanning page ${page.name} (${page.id}):`, pageErr);
-      }
+        })
+      );
     }
 
     return NextResponse.json({
