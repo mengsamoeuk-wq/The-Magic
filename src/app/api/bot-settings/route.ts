@@ -1,86 +1,119 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabase } from "@/lib/supabase";
+import { database as supabase } from "@/lib/server-database";
+
+const DEFAULT_REPLY_TEMPLATES = [
+  "សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើគ្រីមជប៉ុន The Magic 🇯🇵។ ខ្ញុំបានផ្ញើតម្លៃ និងប្រូម៉ូសិនពិសេសជូនបងក្នុង Inbox រួចហើយណា៎ 💬👉 {pageLink}",
+  "ជម្រាបសួរ {name}! 🌸 ព័ត៌មានលម្អិត និងតម្លៃពិសេសគ្រីមជប៉ុន ដឹមេជិក ត្រូវបានផ្ញើចូលឆាតជូនបងហើយណា សូមបងចូលឆែក Inbox ផង 🥰👉 {pageLink}",
+  "សួស្ដីបង {name}! ✨ ខ្ញុំបានទាក់ទងចូលឆាតជូនបងរួចរាល់ហើយណា៎ សម្រាប់គ្រីមម៉ាស្សាសន្លាក់ The Magic ជប៉ុន 💌👉 {pageLink}",
+  "អរគុណបង {name} ដែលបានសួរនាំ! 🙏 តម្លៃប្រូម៉ូសិនថ្ងៃនេះ ខ្ញុំបានផ្ញើជូនក្នុងឆាតរួចហើយ បងអាចចុចត្រង់នេះដើម្បីឆាតផ្ទាល់បានភ្លាម 💬👉 {pageLink}",
+  "សួស្ដី {name}! 🌿 គ្រីមជប៉ុន The Magic សម្រាប់ឈឺសន្លាក់ ឈឺចង្កេះ និងរោយកញ្ចឹងក — ខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនបងក្នុង Inbox ហើយណា៎ 👉 {pageLink}",
+];
+
+const DEFAULT_DM_TEMPLATE = `សួស្ដីបង {name}! 🌸 អរគុណដែលបានចាប់អារម្មណ៍លើ【The Magic】គ្រីមម៉ាស្សាសន្លាក់ សរសៃ និងសាច់ដុំ រូបមន្តជប៉ុន 🇯🇵✨
+
+🎁 ប្រូម៉ូសិនពិសេសថ្ងៃនេះ៖
+• ១ ប្រអប់ = $20
+• ទិញ ២ ថែម ១ = $40 (បាន ៣ ប្រអប់)
+• ទិញ ៤ ថែម ២ = $75 (បាន ៦ ប្រអប់)
+
+🚚 ដឹកជញ្ជូនរហ័សទូទាំងប្រទេស! តើបងចង់បានកញ្ចប់មួយណាដែរចាស៎? 💬`;
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const pageId = searchParams.get("pageId") || "default";
 
-    // 1. Fetch keywords map from vst_keywords
-    let pageKeywords = "";
-    try {
-      const { data: kwData } = await supabase
-        .from("bot_settings")
-        .select("dm_template")
-        .eq("id", "vst_keywords")
-        .maybeSingle();
+    const idsToFetch = Array.from(
+      new Set([
+        pageId,
+        "default",
+        "vst_keywords",
+        "vst_ai_settings",
+        "vst_reply_templates",
+        "vst_auto_dm_settings",
+      ])
+    );
 
-      if (kwData?.dm_template) {
-        const keywordsMap = JSON.parse(kwData.dm_template);
-        if (typeof keywordsMap[pageId] === "string") {
-          pageKeywords = keywordsMap[pageId];
-        }
-      }
-    } catch (e) {
-      console.error("Error loading keywords map:", e);
-    }
-
-    // 2. Fetch AI reply enabled setting from vst_ai_settings
-    let aiReplyEnabled = false;
-    try {
-      const { data: aiData } = await supabase
-        .from("bot_settings")
-        .select("dm_template")
-        .eq("id", "vst_ai_settings")
-        .maybeSingle();
-
-      if (aiData?.dm_template) {
-        const aiMap = JSON.parse(aiData.dm_template);
-        if (typeof aiMap[pageId] === "boolean") {
-          aiReplyEnabled = aiMap[pageId];
-        }
-      }
-    } catch (e) {
-      console.error("Error loading ai settings map:", e);
-    }
-
-    // 3. Fetch page settings
-    const { data } = await supabase
+    const { data: rows } = await supabase
       .from("bot_settings")
       .select("*")
-      .eq("id", pageId)
-      .maybeSingle();
+      .in("id", idsToFetch);
 
-    if (data) {
-      return NextResponse.json({
-        ...data,
-        keywords: pageKeywords,
-        ai_reply_enabled: aiReplyEnabled,
-      });
+    const rowMap = new Map<string, any>();
+    if (Array.isArray(rows)) {
+      rows.forEach((r) => rowMap.set(r.id, r));
     }
 
-    // Fallback: If no custom setting for this page, load default settings or generate intelligent fallback
-    const { data: defaultData } = await supabase
-      .from("bot_settings")
-      .select("*")
-      .eq("id", "default")
-      .maybeSingle();
+    const parseJsonMap = (id: string): Record<string, any> => {
+      const raw = rowMap.get(id)?.dm_template;
+      if (!raw) return {};
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
 
-    const fallbackReply =
-      `សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើគ្រីមជប៉ុន The Magic 🇯🇵។ ខ្ញុំបានផ្ញើតម្លៃប្រូម៉ូសិនពិសេសជូនបងក្នុង Inbox រួចហើយណា៎ 💬👉 https://m.me/${pageId !== "default" ? pageId : (process.env.FB_DEFAULT_PAGE_ID || "page")}`;
+    const keywordsMap = parseJsonMap("vst_keywords");
+    const aiMap = parseJsonMap("vst_ai_settings");
+    const templatesMap = parseJsonMap("vst_reply_templates");
+    const autoDmMap = parseJsonMap("vst_auto_dm_settings");
 
-    const fallbackDm =
-      defaultData?.dm_template ||
-      `សួស្ដីបង {name}! 🌸 អរគុណដែលបានចាប់អារម្មណ៍លើ【The Magic】គ្រីមម៉ាស្សាសន្លាក់ សរសៃ និងសាច់ដុំ រូបមន្តជប៉ុន 🇯🇵✨\n\n🎁 ប្រូម៉ូសិនពិសេសថ្ងៃនេះ៖\n• ១ ប្រអប់ = $20\n• ទិញ ២ ថែម ១ = $40 (បាន ៣ ប្រអប់)\n• ទិញ ៤ ថែម ២ = $75 (បាន ៦ ប្រអប់)\n\n🚚 ដឹកជញ្ជូនរហ័សទូទាំងប្រទេស! តើបងចង់បានកញ្ចប់មួយណាដែរចាស៎? 💬`;
+    const pageRow = rowMap.get(pageId);
+    const defaultRow = rowMap.get("default");
+
+    const pageKeywords =
+      typeof keywordsMap[pageId] === "string"
+        ? keywordsMap[pageId]
+        : typeof keywordsMap["default"] === "string"
+        ? keywordsMap["default"]
+        : "";
+
+    const aiReplyEnabled =
+      typeof aiMap[pageId] === "boolean"
+        ? aiMap[pageId]
+        : typeof aiMap["default"] === "boolean"
+        ? aiMap["default"]
+        : false;
+
+    const autoDmEnabled =
+      typeof autoDmMap[pageId] === "boolean"
+        ? autoDmMap[pageId]
+        : typeof autoDmMap["default"] === "boolean"
+        ? autoDmMap["default"]
+        : typeof pageRow?.auto_dm_enabled === "boolean"
+        ? pageRow.auto_dm_enabled
+        : typeof defaultRow?.auto_dm_enabled === "boolean"
+        ? defaultRow.auto_dm_enabled
+        : true;
+
+    const savedTemplates =
+      Array.isArray(templatesMap[pageId]) && templatesMap[pageId].length > 0
+        ? templatesMap[pageId]
+        : Array.isArray(templatesMap["default"]) && templatesMap["default"].length > 0
+        ? templatesMap["default"]
+        : Array.isArray(pageRow?.reply_templates) && pageRow.reply_templates.length > 0
+        ? pageRow.reply_templates
+        : Array.isArray(defaultRow?.reply_templates) && defaultRow.reply_templates.length > 0
+        ? defaultRow.reply_templates
+        : DEFAULT_REPLY_TEMPLATES;
+
+    const rawDm =
+      (pageRow?.dm_template && pageRow.dm_template !== "LOCKED_BY_ADMIN"
+        ? pageRow.dm_template
+        : "") ||
+      (defaultRow?.dm_template && defaultRow.dm_template !== "LOCKED_BY_ADMIN"
+        ? defaultRow.dm_template
+        : "") ||
+      DEFAULT_DM_TEMPLATE;
 
     return NextResponse.json({
       id: pageId,
-      is_active: true,
-      reply_templates: defaultData?.reply_templates && defaultData.reply_templates.length > 0
-        ? defaultData.reply_templates
-        : [fallbackReply],
-      auto_dm_enabled: defaultData ? defaultData.auto_dm_enabled !== false : true,
-      dm_template: fallbackDm,
+      is_active: pageRow ? pageRow.is_active !== false : defaultRow ? defaultRow.is_active !== false : true,
+      reply_templates: savedTemplates,
+      auto_dm_enabled: autoDmEnabled,
+      dm_template: rawDm,
       keywords: pageKeywords,
       ai_reply_enabled: aiReplyEnabled,
     });
@@ -103,75 +136,72 @@ export async function POST(req: NextRequest) {
       ai_reply_enabled,
     } = body;
 
+    const nowIso = new Date().toISOString();
+
+    const saveJsonMapEntry = async (mapId: string, key: string, value: any) => {
+      const { data: existing } = await supabase
+        .from("bot_settings")
+        .select("dm_template")
+        .eq("id", mapId)
+        .maybeSingle();
+
+      let map: Record<string, any> = {};
+      if (existing?.dm_template) {
+        try {
+          const parsed = JSON.parse(existing.dm_template);
+          if (parsed && typeof parsed === "object") map = parsed;
+        } catch {}
+      }
+
+      map[key] = value;
+
+      const { error: mapErr } = await supabase.from("bot_settings").upsert(
+        {
+          id: mapId,
+          is_active: true,
+          dm_template: JSON.stringify(map),
+          updated_at: nowIso,
+        },
+        { onConflict: "id" }
+      );
+      if (mapErr) throw mapErr;
+    };
+
     // 1. Save keywords into vst_keywords map
     if (typeof keywords === "string") {
-      try {
-        const { data: kwData } = await supabase
-          .from("bot_settings")
-          .select("dm_template")
-          .eq("id", "vst_keywords")
-          .maybeSingle();
-
-        let keywordsMap: Record<string, string> = {};
-        if (kwData?.dm_template) {
-          try {
-            keywordsMap = JSON.parse(kwData.dm_template);
-          } catch {}
-        }
-
-        keywordsMap[pageId] = keywords.trim();
-
-        await supabase.from("bot_settings").upsert({
-          id: "vst_keywords",
-          is_active: true,
-          dm_template: JSON.stringify(keywordsMap),
-          updated_at: new Date().toISOString(),
-        });
-      } catch (kwErr) {
-        console.error("Error saving keywords to vst_keywords:", kwErr);
-      }
+      await saveJsonMapEntry("vst_keywords", pageId, keywords.trim());
     }
 
     // 2. Save AI reply toggle into vst_ai_settings map
     if (typeof ai_reply_enabled === "boolean") {
-      try {
-        const { data: aiData } = await supabase
-          .from("bot_settings")
-          .select("dm_template")
-          .eq("id", "vst_ai_settings")
-          .maybeSingle();
-
-        let aiMap: Record<string, boolean> = {};
-        if (aiData?.dm_template) {
-          try {
-            aiMap = JSON.parse(aiData.dm_template);
-          } catch {}
-        }
-
-        aiMap[pageId] = ai_reply_enabled;
-
-        await supabase.from("bot_settings").upsert({
-          id: "vst_ai_settings",
-          is_active: true,
-          dm_template: JSON.stringify(aiMap),
-          updated_at: new Date().toISOString(),
-        });
-      } catch (aiErr) {
-        console.error("Error saving ai setting to vst_ai_settings:", aiErr);
-      }
+      await saveJsonMapEntry("vst_ai_settings", pageId, ai_reply_enabled);
     }
 
-    // 3. Save page settings
+    // 3. Save reply_templates into vst_reply_templates map (avoids schema mismatch on bot_settings)
+    const cleanedTemplates = Array.isArray(reply_templates)
+      ? reply_templates.filter((t: any) => typeof t === "string" && t.trim().length > 0)
+      : undefined;
+    if (cleanedTemplates) {
+      await saveJsonMapEntry("vst_reply_templates", pageId, cleanedTemplates);
+    }
+
+    // 4. Save auto_dm_enabled into vst_auto_dm_settings map
+    if (typeof auto_dm_enabled === "boolean") {
+      await saveJsonMapEntry("vst_auto_dm_settings", pageId, auto_dm_enabled);
+    }
+
+    // 5. Save core row using only columns present in bot_settings schema (id, is_active, dm_template, updated_at)
     const { data, error } = await supabase
       .from("bot_settings")
-      .upsert({
-        id: pageId,
-        is_active: is_active ?? true,
-        reply_templates: reply_templates || [],
-        auto_dm_enabled: auto_dm_enabled ?? true,
-        dm_template: dm_template || "",
-        updated_at: new Date().toISOString(),
-      })
+      .upsert(
+        {
+          id: pageId,
+          is_active: is_active ?? true,
+          dm_template: typeof dm_template === "string" ? dm_template : "",
+          updated_at: nowIso,
+        },
+        { onConflict: "id" }
+      )
       .select()
       .single();
 
@@ -183,12 +213,17 @@ export async function POST(req: NextRequest) {
       success: true,
       settings: {
         ...data,
+        reply_templates: cleanedTemplates || DEFAULT_REPLY_TEMPLATES,
+        auto_dm_enabled: typeof auto_dm_enabled === "boolean" ? auto_dm_enabled : true,
         keywords: typeof keywords === "string" ? keywords.trim() : "",
         ai_reply_enabled: typeof ai_reply_enabled === "boolean" ? ai_reply_enabled : false,
       },
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error saving bot settings:", error);
-    return NextResponse.json({ error: "Failed to save settings" }, { status: 500 });
+    return NextResponse.json(
+      { error: error?.message || "Failed to save settings" },
+      { status: 500 }
+    );
   }
 }

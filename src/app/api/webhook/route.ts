@@ -40,7 +40,17 @@ async function getPageConfig(pageId: string): Promise<PageConfig> {
     const { data: rows } = await supabase
       .from("bot_settings")
       .select("*")
-      .in("id", [pageId, "default", "vst_members", "vst_keywords", "vst_ai_settings", "vst_ai_knowledge", "vst_members_lock"]);
+      .in("id", [
+        pageId,
+        "default",
+        "vst_members",
+        "vst_keywords",
+        "vst_ai_settings",
+        "vst_ai_knowledge",
+        "vst_members_lock",
+        "vst_reply_templates",
+        "vst_auto_dm_settings",
+      ]);
 
     if (Array.isArray(rows)) {
       const defaultRow = rows.find((r) => r.id === "default");
@@ -52,9 +62,35 @@ async function getPageConfig(pageId: string): Promise<PageConfig> {
         if (typeof defaultRow.auto_dm_enabled === "boolean") {
           autoDm = defaultRow.auto_dm_enabled;
         }
-        if (defaultRow.dm_template) {
+        if (defaultRow.dm_template && defaultRow.dm_template !== "LOCKED_BY_ADMIN") {
           dmTemplate = defaultRow.dm_template;
         }
+      }
+
+      // Load reply_templates map from vst_reply_templates (compatible with Supabase 4-column schema)
+      const tplRow = rows.find((r) => r.id === "vst_reply_templates");
+      if (tplRow?.dm_template) {
+        try {
+          const map = JSON.parse(tplRow.dm_template);
+          if (Array.isArray(map[pageId]) && map[pageId].length > 0) {
+            templates = map[pageId];
+          } else if (Array.isArray(map["default"]) && map["default"].length > 0) {
+            templates = map["default"];
+          }
+        } catch {}
+      }
+
+      // Load auto_dm_enabled map from vst_auto_dm_settings
+      const dmToggleRow = rows.find((r) => r.id === "vst_auto_dm_settings");
+      if (dmToggleRow?.dm_template) {
+        try {
+          const map = JSON.parse(dmToggleRow.dm_template);
+          if (typeof map[pageId] === "boolean") {
+            autoDm = map[pageId];
+          } else if (typeof map["default"] === "boolean") {
+            autoDm = map["default"];
+          }
+        } catch {}
       }
 
       // Check Master Bot Switch from Super Admin AI Knowledge
@@ -76,7 +112,7 @@ async function getPageConfig(pageId: string): Promise<PageConfig> {
         if (typeof pageRow.auto_dm_enabled === "boolean") {
           autoDm = pageRow.auto_dm_enabled;
         }
-        if (pageRow.dm_template) {
+        if (pageRow.dm_template && pageRow.dm_template !== "LOCKED_BY_ADMIN") {
           dmTemplate = pageRow.dm_template;
         }
       }

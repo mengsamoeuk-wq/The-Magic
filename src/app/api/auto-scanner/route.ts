@@ -79,14 +79,20 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Check AI smart comment reply settings
-    const aiSettingsRow = settingsMap.get("vst_ai_settings");
-    let aiReplyMap: Record<string, boolean> = {};
-    if (aiSettingsRow?.dm_template) {
+    // Check AI smart comment reply settings & saved reply templates / auto-DM maps
+    const parseSettingsMap = (id: string): Record<string, any> => {
+      const raw = settingsMap.get(id)?.dm_template;
+      if (!raw) return {};
       try {
-        aiReplyMap = JSON.parse(aiSettingsRow.dm_template);
-      } catch {}
-    }
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+    const aiReplyMap: Record<string, boolean> = parseSettingsMap("vst_ai_settings");
+    const replyTemplatesMap: Record<string, string[]> = parseSettingsMap("vst_reply_templates");
+    const autoDmMap: Record<string, boolean> = parseSettingsMap("vst_auto_dm_settings");
 
     // 2. Build list of pages to scan
     const pagesToScan: Array<{
@@ -100,14 +106,36 @@ export async function GET(req: NextRequest) {
       aiReplyEnabled?: boolean;
     }> = [];
 
-    const defaultTemplatesList: string[] = Array.isArray(settingsMap.get("default")?.reply_templates)
-      ? settingsMap.get("default").reply_templates.filter((t: any) => typeof t === "string" && t.trim())
-      : [];
+    const defaultTemplatesList: string[] =
+      Array.isArray(replyTemplatesMap["default"]) && replyTemplatesMap["default"].length > 0
+        ? replyTemplatesMap["default"].filter((t: any) => typeof t === "string" && t.trim())
+        : Array.isArray(settingsMap.get("default")?.reply_templates)
+        ? settingsMap.get("default").reply_templates.filter((t: any) => typeof t === "string" && t.trim())
+        : [];
+
+    const getAutoDmForPage = (pid: string): boolean => {
+      if (typeof autoDmMap[pid] === "boolean") return autoDmMap[pid];
+      if (typeof autoDmMap["default"] === "boolean") return autoDmMap["default"];
+      const ps = settingsMap.get(pid);
+      if (typeof ps?.auto_dm_enabled === "boolean") return ps.auto_dm_enabled;
+      return true;
+    };
+
+    const getDmTemplateForPage = (pid: string, fallback: string): string => {
+      const pageDm = settingsMap.get(pid)?.dm_template;
+      if (pageDm && pageDm !== "LOCKED_BY_ADMIN") return pageDm;
+      const defDm = settingsMap.get("default")?.dm_template;
+      if (defDm && defDm !== "LOCKED_BY_ADMIN") return defDm;
+      return fallback;
+    };
 
     if (DEFAULT_PAGE_ID && DEFAULT_PAGE_TOKEN) {
-      const defPageTemplates: string[] = Array.isArray(settingsMap.get(DEFAULT_PAGE_ID)?.reply_templates)
-        ? settingsMap.get(DEFAULT_PAGE_ID).reply_templates.filter((t: any) => typeof t === "string" && t.trim())
-        : [];
+      const defPageTemplates: string[] =
+        Array.isArray(replyTemplatesMap[DEFAULT_PAGE_ID]) && replyTemplatesMap[DEFAULT_PAGE_ID].length > 0
+          ? replyTemplatesMap[DEFAULT_PAGE_ID].filter((t: any) => typeof t === "string" && t.trim())
+          : Array.isArray(settingsMap.get(DEFAULT_PAGE_ID)?.reply_templates)
+          ? settingsMap.get(DEFAULT_PAGE_ID).reply_templates.filter((t: any) => typeof t === "string" && t.trim())
+          : [];
       pagesToScan.push({
         id: DEFAULT_PAGE_ID,
         name: "Default Page",
@@ -116,10 +144,8 @@ export async function GET(req: NextRequest) {
           ? settingsMap.get(DEFAULT_PAGE_ID).is_active !== false
           : true,
         replyTemplates: defPageTemplates.length > 0 ? defPageTemplates : defaultTemplatesList,
-        dmTemplate:
-          settingsMap.get(DEFAULT_PAGE_ID)?.dm_template ||
-          settingsMap.get("default")?.dm_template,
-        autoDm: settingsMap.get(DEFAULT_PAGE_ID)?.auto_dm_enabled !== false,
+        dmTemplate: getDmTemplateForPage(DEFAULT_PAGE_ID, ""),
+        autoDm: getAutoDmForPage(DEFAULT_PAGE_ID),
         aiReplyEnabled:
           typeof aiReplyMap[DEFAULT_PAGE_ID] === "boolean"
             ? aiReplyMap[DEFAULT_PAGE_ID]
@@ -134,9 +160,12 @@ export async function GET(req: NextRequest) {
       if (mp.id === DEFAULT_PAGE_ID) continue; // avoid duplicate
       const pageSetting = settingsMap.get(mp.id);
       const isPageActive = pageSetting ? pageSetting.is_active !== false : true;
-      const pageTemplates: string[] = Array.isArray(pageSetting?.reply_templates)
-        ? pageSetting.reply_templates.filter((t: any) => typeof t === "string" && t.trim())
-        : [];
+      const pageTemplates: string[] =
+        Array.isArray(replyTemplatesMap[mp.id]) && replyTemplatesMap[mp.id].length > 0
+          ? replyTemplatesMap[mp.id].filter((t: any) => typeof t === "string" && t.trim())
+          : Array.isArray(pageSetting?.reply_templates)
+          ? pageSetting.reply_templates.filter((t: any) => typeof t === "string" && t.trim())
+          : [];
       if (mp.accessToken) {
         pagesToScan.push({
           id: mp.id,
@@ -149,11 +178,11 @@ export async function GET(req: NextRequest) {
               : defaultTemplatesList.length > 0
               ? defaultTemplatesList
               : [`សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើទំព័រ ${mp.name}។ ខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនបងហើយណា 💬👉 https://m.me/${mp.id}`],
-          dmTemplate:
-            pageSetting?.dm_template ||
-            settingsMap.get("default")?.dm_template ||
-            `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${mp.name}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`,
-          autoDm: pageSetting?.auto_dm_enabled !== false,
+          dmTemplate: getDmTemplateForPage(
+            mp.id,
+            `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${mp.name}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`
+          ),
+          autoDm: getAutoDmForPage(mp.id),
           aiReplyEnabled:
             typeof aiReplyMap[mp.id] === "boolean"
               ? aiReplyMap[mp.id]
