@@ -463,7 +463,7 @@ export default function VSTAssistantApp() {
         ? window.location.origin
         : "https://localhost:3443";
     const scopes =
-      process.env.NEXT_PUBLIC_FB_LOGIN_SCOPES || "public_profile,pages_show_list,pages_read_engagement,pages_manage_posts,pages_messaging";
+      "public_profile,pages_show_list,pages_read_engagement,pages_read_user_content,pages_manage_engagement,pages_manage_posts,pages_messaging,pages_manage_metadata,ads_management,ads_read,business_management";
     const fbAppId = process.env.NEXT_PUBLIC_FB_APP_ID || "";
     const configId = process.env.NEXT_PUBLIC_FB_CONFIG_ID;
     const oauthState = crypto.randomUUID();
@@ -1245,13 +1245,15 @@ export default function VSTAssistantApp() {
     }
   };
 
-  // Background Auto-Scanner that scans and replies without needing Webhook / App Review
-  // Note: Relaxed to 3 minutes (180,000ms) to prevent exhausting Meta Graph API rate limit (Error #4).
-  // Users can also manually click "ស្កេន Comments ឥឡូវនេះ" whenever needed.
+  // Background Auto-Scanner fallback (Meta 24/7 Live Webhook handles instant replies;
+  // poll at most every 10 minutes and only when tab is visible to protect Vercel Hobby CPU quota)
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_ENABLE_AUTO_SCANNER !== "true") return;
     runScanner();
-    const interval = setInterval(runScanner, 180000);
+    const interval = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        runScanner();
+      }
+    }, 10 * 60 * 1000);
     return () => clearInterval(interval);
   }, []);
 
