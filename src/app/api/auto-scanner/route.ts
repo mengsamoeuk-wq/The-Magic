@@ -407,6 +407,12 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    allActivities.sort(
+      (a, b) =>
+        new Date(b.createdTime || 0).getTime() -
+        new Date(a.createdTime || 0).getTime()
+    );
+
     return NextResponse.json({
       status: "SUCCESS",
       scannedPages: pagesToScan.length,

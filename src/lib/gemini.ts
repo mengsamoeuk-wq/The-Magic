@@ -64,7 +64,7 @@ ${customRules}
 អ្នកកំពុងឆ្លើយតប Comment លើ Facebook Page "${pageName}"។
 អតិថិជនបាន comment ថា: "${userComment}"។
 
-សូមសរសេរសារឆ្លើយតបខ្លីមួយបែបគួរសម ផ្អែមល្ហែម ដូចមនុស្សពិតកំពុងជជែក (ប្រវែងខ្លីបំផុត ១ ទៅ ២ ឃ្លា) ជាភាសាខ្មែរ ដោយឆ្លើយតបចំសំណួរគាត់ ហើយប្រាប់ថាបានផ្ញើព័ត៌មានលម្អិត និងប្រូម៉ូសិនពិសេសជូនក្នុងប្រអប់សារ Inbox រួចហើយណា៎បង។ មិនបាច់ដាក់ឈ្មោះ ឬ Tag ទេ (ព្រោះប្រព័ន្ធនឹងដាក់អោយ)។ ត្រូវមាន Link: https://m.me/${pageId} នៅចុងសារ។ ហាមដាក់សម្រង់ "" ឬអត្ថបទវែងអន្លាយ។`;
+សូមសរសេរសារឆ្លើយតបខ្លីមួយបែបគួរសម ផ្អែមល្ហែម ដូចមនុស្សពិតកំពុងជជែក (ប្រវែងខ្លីបំផុត ១ ទៅ ២ ឃ្លា) ជាភាសាខ្មែរសុទ្ធ ១០០% (ហាមដាក់អក្សរថៃ ឬអក្សរបរទេសលាយឡំ ក្រៅពីឈ្មោះផលិតផល The Magic និងពាក្យ Inbox) ដោយឆ្លើយតបចំសំណួរគាត់ ហើយប្រាប់ថាបានផ្ញើព័ត៌មានលម្អិត និងប្រូម៉ូសិនពិសេសជូនក្នុងប្រអប់សារ Inbox រួចហើយណា៎បង។ មិនបាច់ដាក់ឈ្មោះ ឬ Tag ទេ (ព្រោះប្រព័ន្ធនឹងដាក់អោយ)។ ត្រូវមាន Link: https://m.me/${pageId} នៅចុងសារ។ ហាមដាក់សម្រង់ "" ឬអត្ថបទវែងអន្លាយ។`;
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
 
@@ -92,6 +92,12 @@ ${customRules}
     const rawReply = data.candidates?.[0]?.content?.parts?.find((p: any) => p.text)?.text?.trim();
 
     if (rawReply && rawReply.length > 5) {
+      // Reject stray Thai/Lao characters so customer replies stay pure Khmer
+      if (/[\u0E00-\u0E7F]/.test(rawReply)) {
+        console.warn("[Gemini AI] Stray Thai/Lao script detected in reply; falling back to clean Khmer template.");
+        return null;
+      }
+
       const mentionTag = senderId
         ? `@[${senderId}]`
         : senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
