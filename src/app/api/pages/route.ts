@@ -230,16 +230,12 @@ export async function POST(req: NextRequest) {
         updated_at: new Date().toISOString(),
       });
 
-      // Also upsert default bot_settings for this new page
+      // Also upsert default bot_settings for this new page (4-column schema: id, is_active, dm_template, updated_at)
       await supabase.from("bot_settings").upsert(
         {
           id: newPageObj.id,
           is_active: true,
-          reply_templates: [
-            `សួស្ដី {name}! 😊 អរគុណសម្រាប់ការទាក់ទងមកកាន់ទំព័រ ${newPageObj.name}។ យើងខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនក្នុង Inbox ហើយបង 💬✨`,
-          ],
-          auto_dm_enabled: true,
-          dm_template: `សូមស្វាគមន៍មកកាន់ទំព័រ ${newPageObj.name} 🌸! តើបងមានចម្ងល់ ឬចង់ដឹងតម្លៃផលិតផលណាដែរ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនភ្លាមៗណា!`,
+          dm_template: "",
           updated_at: new Date().toISOString(),
         },
         { onConflict: "id" }

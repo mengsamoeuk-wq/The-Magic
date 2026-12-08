@@ -22,13 +22,18 @@ export async function replyToComment({
   commentId,
   message,
 }: FBCommentReplyOptions) {
-  const url = `https://graph.facebook.com/v19.0/${commentId}/comments?access_token=${pageAccessToken}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
-  });
-  return res.json();
+  try {
+    const url = `https://graph.facebook.com/v21.0/${commentId}/comments?access_token=${pageAccessToken}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+    return await res.json();
+  } catch (error) {
+    console.error("replyToComment fetch error:", error);
+    return { error: { message: String(error) } };
+  }
 }
 
 /**

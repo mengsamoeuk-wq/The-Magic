@@ -17,6 +17,8 @@ export interface CommentActivity {
   createdTime: string;
   hasReplied: boolean;
   replyText?: string;
+  dmSent?: boolean;
+  dmError?: string;
   permalink?: string;
 }
 
@@ -37,6 +39,7 @@ export async function GET(req: NextRequest) {
             const members = JSON.parse(row.dm_template);
             if (Array.isArray(members)) {
               members.forEach((m: any) => {
+                if (m.botEnabled === false || m.status === "Disabled") return;
                 if (Array.isArray(m.pages)) {
                   m.pages.forEach((p: any) => {
                     if (p.accessToken) {
@@ -65,9 +68,12 @@ export async function GET(req: NextRequest) {
       memberPages = [];
     }
 
-    // Master kill switch check: "default" row
+    // Master kill switch check: "default" row & Super Admin "vst_ai_knowledge" row
     const defaultSetting = settingsMap.get("default");
-    const masterActive = defaultSetting ? defaultSetting.is_active !== false : true;
+    const knowledgeSetting = settingsMap.get("vst_ai_knowledge");
+    const masterActive =
+      (defaultSetting ? defaultSetting.is_active !== false : true) &&
+      (knowledgeSetting ? knowledgeSetting.is_active !== false : true);
 
     if (!masterActive) {
       return NextResponse.json({
@@ -93,6 +99,7 @@ export async function GET(req: NextRequest) {
     const aiReplyMap: Record<string, boolean> = parseSettingsMap("vst_ai_settings");
     const replyTemplatesMap: Record<string, string[]> = parseSettingsMap("vst_reply_templates");
     const autoDmMap: Record<string, boolean> = parseSettingsMap("vst_auto_dm_settings");
+    const keywordsMap: Record<string, string> = parseSettingsMap("vst_keywords");
 
     // 2. Build list of pages to scan
     const pagesToScan: Array<{
@@ -103,6 +110,7 @@ export async function GET(req: NextRequest) {
       replyTemplates?: string[];
       dmTemplate?: string;
       autoDm?: boolean;
+      keywords?: string;
       aiReplyEnabled?: boolean;
     }> = [];
 
@@ -146,6 +154,11 @@ export async function GET(req: NextRequest) {
         replyTemplates: defPageTemplates.length > 0 ? defPageTemplates : defaultTemplatesList,
         dmTemplate: getDmTemplateForPage(DEFAULT_PAGE_ID, ""),
         autoDm: getAutoDmForPage(DEFAULT_PAGE_ID),
+        keywords: typeof keywordsMap[DEFAULT_PAGE_ID] === "string"
+          ? keywordsMap[DEFAULT_PAGE_ID]
+          : typeof keywordsMap["default"] === "string"
+          ? keywordsMap["default"]
+          : "",
         aiReplyEnabled:
           typeof aiReplyMap[DEFAULT_PAGE_ID] === "boolean"
             ? aiReplyMap[DEFAULT_PAGE_ID]
@@ -183,6 +196,11 @@ export async function GET(req: NextRequest) {
             `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${mp.name}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`
           ),
           autoDm: getAutoDmForPage(mp.id),
+          keywords: typeof keywordsMap[mp.id] === "string"
+            ? keywordsMap[mp.id]
+            : typeof keywordsMap["default"] === "string"
+            ? keywordsMap["default"]
+            : "",
           aiReplyEnabled:
             typeof aiReplyMap[mp.id] === "boolean"
               ? aiReplyMap[mp.id]
@@ -195,7 +213,11 @@ export async function GET(req: NextRequest) {
 
     const allActivities: CommentActivity[] = [];
     let repliesSent = 0;
+    let dmSentCount = 0;
+    let dmFailedCount = 0;
     let totalComments = 0;
+    let tokenErrorPages = 0;
+    let tokenErrorSample = "";
     const seenCommentIds = new Set<string>();
 
     // Preload already-replied comment IDs from Supabase for fast deduplication
@@ -235,6 +257,16 @@ export async function GET(req: NextRequest) {
                 { cache: "no-store" }
               ).then((r) => r.json()).catch(() => ({})),
             ]);
+
+            const graphErr = feedRes?.error || videosRes?.error || reelsRes?.error;
+            if (graphErr && (!Array.isArray(feedRes?.data) && !Array.isArray(videosRes?.data) && !Array.isArray(reelsRes?.data))) {
+              tokenErrorPages++;
+              if (!tokenErrorSample) {
+                const errCode = graphErr.code ? `(#${graphErr.code}${graphErr.error_subcode ? `/${graphErr.error_subcode}` : ""}) ` : "";
+                tokenErrorSample = `${errCode}${graphErr.message || "Facebook Graph API error"}`;
+              }
+              return;
+            }
 
             const postsList: any[] = [
               ...(Array.isArray(feedRes?.data) ? feedRes.data : []),
@@ -294,7 +326,25 @@ export async function GET(req: NextRequest) {
                   }
 
                   // Reply immediately if no reply yet (including sticker/photo comments)
-                  if (!hasPageReply) {
+                  let dmSentThisComment: boolean | undefined = undefined;
+                  let dmErrorThisComment: string | undefined = undefined;
+                  let replyMessageUsed: string | undefined = undefined;
+
+                  // Respect Keywords Filter (if configured, only reply/DM matching comments)
+                  const rawKeywords = page.keywords?.trim() || "";
+                  let matchesKeywords = true;
+                  if (rawKeywords.length > 0) {
+                    const keywordList = rawKeywords
+                      .split(",")
+                      .map((k: string) => k.trim().toLowerCase())
+                      .filter((k: string) => k.length > 0);
+                    if (keywordList.length > 0) {
+                      const commentLower = messageText.toLowerCase();
+                      matchesKeywords = keywordList.some((kw: string) => commentLower.includes(kw));
+                    }
+                  }
+
+                  if (!hasPageReply && matchesKeywords) {
                     const userTag = senderId
                       ? `@[${senderId}]`
                       : senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
@@ -338,35 +388,51 @@ export async function GET(req: NextRequest) {
                       commentId: commentId,
                       message: replyMessage,
                     });
-
-                    if (replyRes.id) {
-                      repliedCommentIds.add(commentId);
+                    const publicReplyOk = Boolean(replyRes?.id);
+                    if (publicReplyOk) {
                       repliesSent++;
+                      replyMessageUsed = replyMessage;
+                    }
 
-                      // Send Private Reply (DM into Customer Messenger)
-                      if (page.autoDm) {
-                        try {
-                          const displayName =
-                            senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
-                              ? senderName
-                              : "បង";
-                          const dmTextTemplate =
-                            page.dmTemplate ||
-                            `សួស្ដីបង {name}! 🌸 អរគុណដែលបានចាប់អារម្មណ៍លើ【The Magic】គ្រីមម៉ាស្សាសន្លាក់ សរសៃ និងសាច់ដុំ រូបមន្តជប៉ុន 🇯🇵✨\n\n🎁 ប្រូម៉ូសិនពិសេសថ្ងៃនេះ៖\n• ១ ប្រអប់ = $20\n• ទិញ ២ ថែម ១ = $40 (បាន ៣ ប្រអប់)\n• ទិញ ៤ ថែម ២ = $75 (បាន ៦ ប្រអប់)\n\n🚚 ដឹកជញ្ជូនរហ័សទូទាំងប្រទេស! តើបងចង់បានកញ្ចប់មួយណាដែរចាស៎? 💬`;
-                          const dmMessage = dmTextTemplate
-                            .replace(/{name}/g, displayName)
-                            .replace(/{pageName}/g, page.name || "គ្រីមជប៉ុន The Magic")
-                            .replace(/{pageLink}/g, pageLink)
-                            .replace(/https?:\/\/m\.me\/page\b/gi, pageLink);
-                          await sendPrivateReply({
-                            pageAccessToken: page.accessToken,
-                            commentId: commentId,
-                            message: dmMessage,
-                          });
-                        } catch (dmErr) {
-                          console.error(`Scanner Private Reply error on ${page.name}:`, dmErr);
+                    // Send Private Reply (DM into Customer Messenger) independently of public reply outcome
+                    if (page.autoDm) {
+                      try {
+                        const displayName =
+                          senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
+                            ? senderName
+                            : "បង";
+                        const dmTextTemplate =
+                          page.dmTemplate ||
+                          `សួស្ដីបង {name}! 🌸 អរគុណដែលបានចាប់អារម្មណ៍លើ【The Magic】គ្រីមម៉ាស្សាសន្លាក់ សរសៃ និងសាច់ដុំ រូបមន្តជប៉ុន 🇯🇵✨\n\n🎁 ប្រូម៉ូសិនពិសេសថ្ងៃនេះ៖\n• ១ ប្រអប់ = $20\n• ទិញ ២ ថែម ១ = $40 (បាន ៣ ប្រអប់)\n• ទិញ ៤ ថែម ២ = $75 (បាន ៦ ប្រអប់)\n\n🚚 ដឹកជញ្ជូនរហ័សទូទាំងប្រទេស! តើបងចង់បានកញ្ចប់មួយណាដែរចាស៎? 💬`;
+                        const dmMessage = dmTextTemplate
+                          .replace(/{name}/g, displayName)
+                          .replace(/{pageName}/g, page.name || "គ្រីមជប៉ុន The Magic")
+                          .replace(/{pageLink}/g, pageLink)
+                          .replace(/https?:\/\/m\.me\/page\b/gi, pageLink);
+                        const dmRes = await sendPrivateReply({
+                          pageAccessToken: page.accessToken,
+                          commentId: commentId,
+                          message: dmMessage,
+                        });
+                        if (dmRes?.message_id || dmRes?.recipient_id) {
+                          dmSentCount++;
+                          dmSentThisComment = true;
+                        } else {
+                          dmFailedCount++;
+                          dmSentThisComment = false;
+                          dmErrorThisComment = dmRes?.error?.message || "Private reply failed";
+                          console.error(`Scanner Private Reply API error on ${page.name}:`, dmRes?.error || dmRes);
                         }
+                      } catch (dmErr) {
+                        dmFailedCount++;
+                        dmSentThisComment = false;
+                        dmErrorThisComment = String(dmErr);
+                        console.error(`Scanner Private Reply error on ${page.name}:`, dmErr);
                       }
+                    }
+
+                    if (publicReplyOk || dmSentThisComment) {
+                      repliedCommentIds.add(commentId);
 
                       // Save to Supabase comments
                       try {
@@ -376,7 +442,7 @@ export async function GET(req: NextRequest) {
                           fb_user_id: senderId || null,
                           sender_name: senderName,
                           message: messageText,
-                          reply_message: replyMessage,
+                          reply_message: replyMessageUsed || replyMessage,
                           created_time: c.created_time,
                           permalink: post.permalink_url,
                         });
@@ -394,7 +460,9 @@ export async function GET(req: NextRequest) {
                     message: messageText,
                     createdTime: c.created_time,
                     hasReplied: hasPageReply || repliedCommentIds.has(commentId),
-                    replyText: pageReplyObj?.message || (repliedCommentIds.has(commentId) ? "បានឆ្លើយតបដោយ Bot" : undefined),
+                    replyText: pageReplyObj?.message || replyMessageUsed || (repliedCommentIds.has(commentId) ? "បានឆ្លើយតបដោយ Bot" : undefined),
+                    dmSent: dmSentThisComment,
+                    dmError: dmErrorThisComment,
                     permalink: post.permalink_url,
                   });
                 }
@@ -414,11 +482,14 @@ export async function GET(req: NextRequest) {
     );
 
     return NextResponse.json({
-      status: "SUCCESS",
+      status: tokenErrorPages > 0 && tokenErrorPages >= activePagesToScan.length ? "TOKEN_ERROR" : "SUCCESS",
       scannedPages: pagesToScan.length,
-      activePages: pagesToScan.filter((p) => p.isActive).length,
+      activePages: activePagesToScan.length,
       totalComments,
       repliesSent,
+      dmSent: dmSentCount,
+      dmFailed: dmFailedCount,
+      tokenErrors: tokenErrorPages > 0 ? { count: tokenErrorPages, sampleError: tokenErrorSample || null } : null,
       activities: allActivities.slice(0, 30),
       lastScanned: new Date().toISOString(),
     });

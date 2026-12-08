@@ -374,9 +374,11 @@ export async function POST(req: NextRequest) {
                   commentId: commentId,
                   message: commentText,
                 });
+                const publicReplyOk = Boolean(replyRes?.id);
                 console.log(`[Webhook] Reply sent for comment ${commentId} on ${pageConfig.pageName}:`, replyRes);
 
                 // B. Auto Private Reply (DM into Customer Messenger) using page-specific token
+                let dmSentOk = false;
                 if (pageConfig.autoDm) {
                   try {
                     const displayName =
@@ -397,10 +399,22 @@ export async function POST(req: NextRequest) {
                       commentId: commentId,
                       message: dmMessage,
                     });
-                    console.log(`[Webhook] Private Reply (DM) sent for comment ${commentId} on ${pageConfig.pageName}:`, dmRes);
+                    dmSentOk = Boolean(dmRes?.message_id || dmRes?.recipient_id);
+                    if (!dmSentOk && dmRes?.error) {
+                      console.error(`[Webhook] Private Reply API error for comment ${commentId} on ${pageConfig.pageName}:`, dmRes.error);
+                    } else {
+                      console.log(`[Webhook] Private Reply (DM) sent for comment ${commentId} on ${pageConfig.pageName}:`, dmRes);
+                    }
                   } catch (dmErr) {
                     console.error(`[Webhook] Private Reply failed for comment ${commentId}:`, dmErr);
                   }
+                }
+
+                // If both public reply and private DM failed (e.g. expired token / Meta block), allow retry later
+                if (!publicReplyOk && !dmSentOk) {
+                  processedWebhookComments.delete(commentId);
+                  console.warn(`[Webhook] Both public reply and Private DM failed for comment ${commentId}; not marking as replied.`);
+                  continue;
                 }
 
                 // C. Save Comment to Supabase

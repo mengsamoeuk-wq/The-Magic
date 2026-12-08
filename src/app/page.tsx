@@ -1220,11 +1220,14 @@ export default function VSTAssistantApp() {
     createdTime: string;
     hasReplied: boolean;
     replyText?: string;
+    dmSent?: boolean;
+    dmError?: string;
     permalink?: string;
   }>>([]);
   const [isScanning, setIsScanning] = useState(false);
   const [lastScannedTime, setLastScannedTime] = useState<string>("");
   const [liveCommentCount, setLiveCommentCount] = useState<number>(0);
+  const [scannerTokenError, setScannerTokenError] = useState<{ count: number; sampleError: string | null } | null>(null);
 
   const runScanner = async () => {
     try {
@@ -1236,6 +1239,11 @@ export default function VSTAssistantApp() {
       }
       if (typeof data.totalComments === "number") {
         setLiveCommentCount(data.totalComments);
+      }
+      if (data.tokenErrors && data.tokenErrors.count > 0) {
+        setScannerTokenError(data.tokenErrors);
+      } else {
+        setScannerTokenError(null);
       }
       setLastScannedTime(new Date().toLocaleTimeString("km-KH", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
     } catch (err) {
@@ -1849,9 +1857,24 @@ export default function VSTAssistantApp() {
 
       {/* MAIN CONTENT AREA */}
       <main className="ml-64 flex-1 flex flex-col min-h-screen bg-[#080D17]">
-        <div className="border-b border-cyan-800/50 bg-cyan-950/40 px-8 py-3 text-sm text-cyan-100">
-          {lang === "km" ? "⚡ ប្រព័ន្ធ Bot & Auto-Scanner សកម្មពេញលេញ • ស្កេន Comment និងឆ្លើយតប Inbox ដោយស្វ័យប្រវត្តិ" : "⚡ Bot & Auto-Scanner Active • Automatic comment scanning & inbox replies enabled"}
-        </div>
+        {scannerTokenError ? (
+          <div role="alert" className="border-b border-rose-500/50 bg-rose-950/60 px-8 py-3 text-sm text-rose-100 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {lang === "km"
+                ? `⚠️ Facebook Token មានបញ្ហា (${scannerTokenError.count} Pages) — ប្រព័ន្ធស្កេន Comment & ទាញចូលឆាតកំពុងជាប់ផ្អាក។ សូមពិនិត្យ Meta Developer / ភ្ជាប់ Facebook ឡើងវិញ។`
+                : `⚠️ Facebook Token Error (${scannerTokenError.count} Pages) — Comment-to-Inbox automation is paused. Please check Meta Developer & reconnect Facebook.`}
+            </span>
+            {scannerTokenError.sampleError && (
+              <span className="text-xs text-rose-200/80 font-mono truncate max-w-xl" title={scannerTokenError.sampleError}>
+                {scannerTokenError.sampleError}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="border-b border-cyan-800/50 bg-cyan-950/40 px-8 py-3 text-sm text-cyan-100">
+            {lang === "km" ? "⚡ ប្រព័ន្ធ Bot & Auto-Scanner សកម្មពេញលេញ • ស្កេន Comment និងឆ្លើយតប Inbox ដោយស្វ័យប្រវត្តិ" : "⚡ Bot & Auto-Scanner Active • Automatic comment scanning & inbox replies enabled"}
+          </div>
+        )}
         {loginError && (
           <div role="alert" className="m-4 rounded-xl border border-amber-500/40 bg-amber-950/40 p-4 text-sm text-amber-100">
             {loginError}
@@ -2341,13 +2364,34 @@ export default function VSTAssistantApp() {
                 <div className="mt-5 space-y-3">
                   {activities.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
-                      <RefreshCw className="h-8 w-8 text-cyan-400 animate-spin mb-3" />
-                      <p className="text-xs font-medium text-slate-300">
-                        កំពុងទាញយក Comment ផ្ទាល់ពី Facebook Page...
-                      </p>
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        រាល់ Comment ថ្មីៗនឹងលោតឡើងនៅត្រង់នេះដោយស្វ័យប្រវត្តិ
-                      </p>
+                      {isScanning ? (
+                        <>
+                          <RefreshCw className="h-8 w-8 text-cyan-400 animate-spin mb-3" />
+                          <p className="text-xs font-medium text-slate-300">
+                            កំពុងទាញយក Comment ផ្ទាល់ពី Facebook Page...
+                          </p>
+                        </>
+                      ) : scannerTokenError ? (
+                        <>
+                          <p className="text-xs font-semibold text-rose-300">
+                            ⚠️ មិនអាចទាញ Comment ពី Facebook បានទេ ({scannerTokenError.count} Pages ជាប់កំហុស Token / Meta API)
+                          </p>
+                          {scannerTokenError.sampleError && (
+                            <p className="text-[11px] text-rose-200/75 mt-1 max-w-lg font-mono">
+                              {scannerTokenError.sampleError}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-xs font-medium text-slate-300">
+                            មិនទាន់មាន Comment ថ្មីនៅឡើយទេ
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-1">
+                            រាល់ Comment ថ្មីៗនឹងលោតឡើងនៅត្រង់នេះដោយស្វ័យប្រវត្តិ
+                          </p>
+                        </>
+                      )}
                     </div>
                   ) : (
                     activities.map((act, idx) => (
@@ -2406,8 +2450,18 @@ export default function VSTAssistantApp() {
                           <div className="flex flex-col items-end gap-2 shrink-0">
                             <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
                               <CheckCircle2 className="h-3 w-3" />
-                              <span>បានតបរួចរាល់</span>
+                              <span>{act.hasReplied ? "បានតបរួចរាល់" : "រង់ចាំតប"}</span>
                             </span>
+                            {act.dmSent === true && (
+                              <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-cyan-300 border border-cyan-500/30">
+                                💬 បានទាញចូលឆាត (DM)
+                              </span>
+                            )}
+                            {act.dmSent === false && (
+                              <span className="rounded-full bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-rose-300 border border-rose-500/30" title={act.dmError || ""}>
+                                ⚠️ DM បរាជ័យ
+                              </span>
+                            )}
 
                             {act.permalink && (
                               <a

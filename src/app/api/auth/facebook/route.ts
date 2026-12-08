@@ -82,25 +82,36 @@ export async function POST(req: NextRequest) {
 
     // 3. Save or sync to Supabase (if bot_settings exists)
     try {
-      // Store/update user session & pages list into bot_settings or customer records
-      for (const p of formattedPages) {
-        // Upsert default settings for each discovered page
-        await supabase.from("bot_settings").upsert(
-          {
-            id: p.id,
-            is_active: true,
-            reply_templates: [
-              `សួស្ដី {name}! 😊 អរគុណសម្រាប់ការចាប់អារម្មណ៍លើទំព័រ ${p.name}។ ខ្ញុំបានផ្ញើព័ត៌មានលម្អិតជូនបងហើយណា 💬👉 https://m.me/${p.id}`,
-            ],
-            auto_dm_enabled: true,
-            dm_template: `សួស្ដីបង {name}! 🌸 អរគុណដែលបាន comment លើទំព័រ ${p.name}។ តើបងចង់ដឹងព័ត៌មានលម្អិត ឬតម្លៃផលិតផលដែរទេ? ខ្ញុំអាចជួយផ្ដល់ការប្រឹក្សាជូនបងបានភ្លាមៗណា! 💬✨`,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
+      // Store/update user session & pages list into bot_settings (4-column schema: id, is_active, dm_template, updated_at)
+      const { data: existingPageRows } = await supabase
+        .from("bot_settings")
+        .select("id, dm_template, is_active")
+        .in(
+          "id",
+          formattedPages.map((p: any) => p.id)
         );
+      const existingPageMap = new Map<string, any>();
+      if (Array.isArray(existingPageRows)) {
+        existingPageRows.forEach((row: any) => existingPageMap.set(row.id, row));
+      }
+
+      for (const p of formattedPages) {
+        const existingRow = existingPageMap.get(p.id);
+        // Only insert default row if page doesn't exist yet; preserve custom dm_template & active state on reconnect
+        if (!existingRow) {
+          await supabase.from("bot_settings").upsert(
+            {
+              id: p.id,
+              is_active: true,
+              dm_template: "",
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "id" }
+          );
+        }
 
         // Automatically subscribe this page to webhooks (feed comments and messages)
-        if (p.accessToken && process.env.ENABLE_FACEBOOK_WEBHOOK_SUBSCRIPTION === "true") {
+        if (p.accessToken) {
           try {
             await fetch(
               `https://graph.facebook.com/v21.0/${p.id}/subscribed_apps?subscribed_fields=feed,messages&access_token=${p.accessToken}`,
@@ -148,6 +159,7 @@ export async function POST(req: NextRequest) {
             grantedPermissions,
             facebookId: userData.id,
             facebookName: userData.name,
+            userAccessToken: userTokenToUse,
             picture: userData.picture?.data?.url || existing.picture || null,
             loginType: existing.loginType ? `${existing.loginType} + FB` : "Facebook Connected",
             pagesCount: formattedPages.length,
@@ -167,6 +179,7 @@ export async function POST(req: NextRequest) {
           const memberEntry = {
             id: userData.id,
             grantedPermissions,
+            userAccessToken: userTokenToUse,
             name: userData.name,
             email: userData.email || null,
             picture: userData.picture?.data?.url || null,
