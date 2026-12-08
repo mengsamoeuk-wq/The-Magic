@@ -3,6 +3,8 @@ import { replyToComment, sendPrivateReply } from "@/lib/facebook";
 import { database as supabase } from "@/lib/server-database";
 import { generateSmartCommentReply } from "@/lib/gemini";
 
+export const maxDuration = 60;
+
 const DEFAULT_PAGE_ID = process.env.FB_DEFAULT_PAGE_ID || "";
 const DEFAULT_PAGE_TOKEN = process.env.FB_PAGE_ACCESS_TOKEN || "";
 
@@ -233,27 +235,33 @@ export async function GET(req: NextRequest) {
       }
     } catch {}
 
-    // 3. Scan active pages in parallel batches (Feed + Videos + Reels)
+    // 3. Scan active pages in parallel batches (Feed + Videos + Reels) with a 25s time budget
+    // so Vercel never hits 504 timeout even with 30+ pages or comment backlogs.
     const activePagesToScan = pagesToScan.filter((p) => p.isActive);
-    const BATCH_SIZE = 6;
+    const BATCH_SIZE = 10;
+    const DEADLINE_MS = Date.now() + 25000;
 
     for (let b = 0; b < activePagesToScan.length; b += BATCH_SIZE) {
+      if (Date.now() > DEADLINE_MS) {
+        console.log("[Auto-Scanner] Time budget reached; returning collected results cleanly.");
+        break;
+      }
       const batch = activePagesToScan.slice(b, b + BATCH_SIZE);
       await Promise.all(
         batch.map(async (page) => {
           try {
-            const fields = "id,permalink_url,comments.limit(50){id,message,from,created_time,comments{id,message,from,created_time}}";
+            const fields = "id,permalink_url,comments.limit(20){id,message,from,created_time,comments{id,message,from,created_time}}";
             const [feedRes, videosRes, reelsRes] = await Promise.all([
               fetch(
-                `https://graph.facebook.com/v21.0/${page.id}/feed?fields=${fields}&limit=30&access_token=${page.accessToken}`,
+                `https://graph.facebook.com/v21.0/${page.id}/feed?fields=${fields}&limit=10&access_token=${page.accessToken}`,
                 { cache: "no-store" }
               ).then((r) => r.json()).catch(() => ({})),
               fetch(
-                `https://graph.facebook.com/v21.0/${page.id}/videos?fields=${fields}&limit=30&access_token=${page.accessToken}`,
+                `https://graph.facebook.com/v21.0/${page.id}/videos?fields=${fields}&limit=10&access_token=${page.accessToken}`,
                 { cache: "no-store" }
               ).then((r) => r.json()).catch(() => ({})),
               fetch(
-                `https://graph.facebook.com/v21.0/${page.id}/video_reels?fields=${fields}&limit=30&access_token=${page.accessToken}`,
+                `https://graph.facebook.com/v21.0/${page.id}/video_reels?fields=${fields}&limit=10&access_token=${page.accessToken}`,
                 { cache: "no-store" }
               ).then((r) => r.json()).catch(() => ({})),
             ]);
@@ -308,20 +316,18 @@ export async function GET(req: NextRequest) {
                   const hasAnyReply = Boolean(c.comments?.data && c.comments.data.length > 0);
                   const hasPageReply = Boolean(pageReplyObj) || hasAnyReply || repliedCommentIds.has(commentId);
 
-                  // Sync lead into Supabase customers
-                  if (senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook") {
+                  // Sync lead into Supabase customers only for new unreplied comments to keep scans fast
+                  if (!hasPageReply && senderId && senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook") {
                     try {
-                      if (senderId) {
-                        await supabase.from("customers").upsert(
-                          {
-                            fb_user_id: senderId,
-                            name: senderName,
-                            source_page_id: page.id,
-                            last_activity_at: c.created_time || new Date().toISOString(),
-                          },
-                          { onConflict: "fb_user_id" }
-                        );
-                      }
+                      await supabase.from("customers").upsert(
+                        {
+                          fb_user_id: senderId,
+                          name: senderName,
+                          source_page_id: page.id,
+                          last_activity_at: c.created_time || new Date().toISOString(),
+                        },
+                        { onConflict: "fb_user_id" }
+                      );
                     } catch {}
                   }
 
@@ -344,7 +350,7 @@ export async function GET(req: NextRequest) {
                     }
                   }
 
-                  if (!hasPageReply && matchesKeywords) {
+                  if (!hasPageReply && matchesKeywords && Date.now() <= DEADLINE_MS) {
                     const userTag = senderId
                       ? `@[${senderId}]`
                       : senderName && senderName !== "Customer" && senderName !== "អតិថិជន" && senderName !== "អតិថិជន Facebook"
