@@ -49,6 +49,16 @@ export default function AdsManagerTab({ lang, isAdmin }: AdsManagerTabProps) {
   const [savingConfig, setSavingConfig] = useState(false);
   const [configMessage, setConfigMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
+  // Create Campaign Modal State
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newCampAccountId, setNewCampAccountId] = useState("");
+  const [newCampName, setNewCampName] = useState("");
+  const [newCampObjective, setNewCampObjective] = useState("OUTCOME_ENGAGEMENT");
+  const [newCampBudget, setNewCampBudget] = useState("5");
+  const [newCampStatus, setNewCampStatus] = useState<"PAUSED" | "ACTIVE">("PAUSED");
+  const [creatingCamp, setCreatingCamp] = useState(false);
+  const [createMessage, setCreateMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
   // Toggling Campaign state
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
@@ -221,6 +231,21 @@ export default function AdsManagerTab({ lang, isAdmin }: AdsManagerTabProps) {
             <span>{refreshing ? (lang === "km" ? "កំពុងទាញ..." : "Refreshing...") : "Refresh"}</span>
           </button>
 
+          {/* Create Campaign Button */}
+          <button
+            onClick={() => {
+              if (!newCampAccountId && data?.accounts?.[0]?.id) {
+                setNewCampAccountId(data.accounts[0].id);
+              }
+              setCreateMessage(null);
+              setShowCreateModal(true);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md shadow-emerald-600/30 transition"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{lang === "km" ? "+ បង្កើត Ad Campaign" : "+ Create Ad Campaign"}</span>
+          </button>
+
           {/* Config Settings Button */}
           {isAdmin && (
             <button
@@ -234,73 +259,57 @@ export default function AdsManagerTab({ lang, isAdmin }: AdsManagerTabProps) {
         </div>
       </div>
 
-      {/* 2 AD ACCOUNTS SELECTOR TABS */}
+      {/* AD ACCOUNTS SELECTOR TABS */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {/* Account 1 Tab */}
-        <div
-          onClick={() => setSelectedAccountId("act_sammoto_01")}
-          className={`p-4 rounded-2xl border cursor-pointer transition relative overflow-hidden ${
-            selectedAccountId === "act_sammoto_01"
-              ? "bg-gradient-to-r from-blue-950/80 to-slate-900 border-blue-500 shadow-lg shadow-blue-950/50"
-              : "bg-slate-900/60 border-slate-800 hover:border-slate-700"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs mb-1.5">
-            <span className="font-bold text-white flex items-center gap-1.5">
-              <span>🏢 គណនីទី ១ (Ad Account 1)</span>
-            </span>
-            <span className="text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full">
-              Account 1
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-2">
-            <div>
-              <div className="text-lg font-black text-white">$46.70</div>
-              <div className="text-[11px] text-slate-400">ចំណាយថ្ងៃនេះ • 86 ឆាត</div>
+        {(data?.accounts || []).slice(0, 2).map((acc, idx) => (
+          <div
+            key={acc.id}
+            onClick={() => setSelectedAccountId(acc.id)}
+            className={`p-4 rounded-2xl border cursor-pointer transition relative overflow-hidden ${
+              selectedAccountId === acc.id
+                ? idx === 0
+                  ? "bg-gradient-to-r from-blue-950/80 to-slate-900 border-blue-500 shadow-lg shadow-blue-950/50"
+                  : "bg-gradient-to-r from-purple-950/80 to-slate-900 border-purple-500 shadow-lg shadow-purple-950/50"
+                : "bg-slate-900/60 border-slate-800 hover:border-slate-700"
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs mb-1.5">
+              <span className="font-bold text-white flex items-center gap-1.5 truncate">
+                <span>🏢 {acc.name}</span>
+              </span>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                  idx === 0
+                    ? "bg-blue-500/20 text-blue-300 border border-blue-500/30"
+                    : "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                }`}
+              >
+                {acc.id}
+              </span>
             </div>
-            <div className="text-right">
-              <span className="text-xs font-bold text-emerald-400">$0.54</span>
-              <div className="text-[10px] text-slate-500">CPR មធ្យម</div>
+            <div className="flex items-baseline justify-between mt-2">
+              <div>
+                <div className="text-lg font-black text-white">${acc.totalSpend.toFixed(2)}</div>
+                <div className="text-[11px] text-slate-400">ចំណាយសរុប • {acc.totalMessages} ឆាត</div>
+              </div>
+              <div className="text-right">
+                <span className="text-xs font-bold text-emerald-400">${acc.averageCpr.toFixed(2)}</span>
+                <div className="text-[10px] text-slate-500">CPR មធ្យម</div>
+              </div>
             </div>
+            {selectedAccountId === acc.id && (
+              <div
+                className={`absolute bottom-0 left-0 right-0 h-1 ${
+                  idx === 0
+                    ? "bg-gradient-to-r from-blue-500 to-cyan-400"
+                    : "bg-gradient-to-r from-purple-500 to-pink-500"
+                }`}
+              ></div>
+            )}
           </div>
-          {selectedAccountId === "act_sammoto_01" && (
-            <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-cyan-400"></div>
-          )}
-        </div>
+        ))}
 
-        {/* Account 2 Tab */}
-        <div
-          onClick={() => setSelectedAccountId("act_sammoto_02")}
-          className={`p-4 rounded-2xl border cursor-pointer transition relative overflow-hidden ${
-            selectedAccountId === "act_sammoto_02"
-              ? "bg-gradient-to-r from-purple-950/80 to-slate-900 border-purple-500 shadow-lg shadow-purple-950/50"
-              : "bg-slate-900/60 border-slate-800 hover:border-slate-700"
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs mb-1.5">
-            <span className="font-bold text-white flex items-center gap-1.5">
-              <span>🏢 គណនីទី ២ (Ad Account 2)</span>
-            </span>
-            <span className="text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30 px-2 py-0.5 rounded-full">
-              Account 2
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between mt-2">
-            <div>
-              <div className="text-lg font-black text-white">$33.60</div>
-              <div className="text-[11px] text-slate-400">ចំណាយថ្ងៃនេះ • 61 ឆាត</div>
-            </div>
-            <div className="text-right">
-              <span className="text-xs font-bold text-emerald-400">$0.55</span>
-              <div className="text-[10px] text-slate-500">CPR មធ្យម</div>
-            </div>
-          </div>
-          {selectedAccountId === "act_sammoto_02" && (
-            <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-purple-500 to-pink-500"></div>
-          )}
-        </div>
-
-        {/* Both Accounts Combined Tab */}
+        {/* All Accounts Combined Tab */}
         <div
           onClick={() => setSelectedAccountId("all")}
           className={`p-4 rounded-2xl border cursor-pointer transition relative overflow-hidden ${
@@ -311,19 +320,23 @@ export default function AdsManagerTab({ lang, isAdmin }: AdsManagerTabProps) {
         >
           <div className="flex items-center justify-between text-xs mb-1.5">
             <span className="font-bold text-white flex items-center gap-1.5">
-              <span>🌐 រួមបញ្ចូលគណនីទាំង ២</span>
+              <span>🌐 រួមបញ្ចូលគណនីទាំងអស់</span>
             </span>
             <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-              All 2 Accounts
+              {data?.accounts?.length || 0} Accounts
             </span>
           </div>
           <div className="flex items-baseline justify-between mt-2">
             <div>
-              <div className="text-lg font-black text-cyan-300">$80.30</div>
-              <div className="text-[11px] text-slate-400">សរុបចំណាយ • 147 ឆាត</div>
+              <div className="text-lg font-black text-cyan-300">
+                ${(data?.accounts?.reduce((s, a) => s + a.totalSpend, 0) || data?.totalSpend || 0).toFixed(2)}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                សរុបចំណាយ • {data?.accounts?.reduce((s, a) => s + a.totalMessages, 0) || data?.totalMessages || 0} ឆាត
+              </div>
             </div>
             <div className="text-right">
-              <span className="text-xs font-bold text-emerald-400">$0.54</span>
+              <span className="text-xs font-bold text-emerald-400">${(data?.averageCpr || 0).toFixed(2)}</span>
               <div className="text-[10px] text-slate-500">CPR សរុប</div>
             </div>
           </div>
@@ -699,6 +712,179 @@ export default function AdsManagerTab({ lang, isAdmin }: AdsManagerTabProps) {
                 >
                   {savingConfig ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}
                   <span>{savingConfig ? "កំពុងរក្សាទុក..." : "រក្សាទុកការកំណត់"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create Campaign Modal */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30">
+                  <Megaphone className="h-4 w-4" />
+                </div>
+                <h3 className="text-base font-bold text-white">
+                  បង្កើតយុទ្ធនាការពាណិជ្ជកម្មថ្មី (Create Ad Campaign)
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowCreateModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setCreatingCamp(true);
+                setCreateMessage(null);
+                try {
+                  const res = await fetch("/api/ads-manager", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "create_campaign",
+                      adAccountId: newCampAccountId || data?.accounts?.[0]?.id,
+                      name: newCampName,
+                      objective: newCampObjective,
+                      dailyBudget: Number(newCampBudget),
+                      status: newCampStatus,
+                    }),
+                  });
+                  const json = await res.json();
+                  if (res.ok && json.success) {
+                    setCreateMessage({ type: "success", text: json.message || "Created campaign!" });
+                    setNewCampName("");
+                    fetchAdsData(datePreset, selectedAccountId);
+                    setTimeout(() => setShowCreateModal(false), 1200);
+                  } else {
+                    setCreateMessage({ type: "error", text: json.error || "Failed to create campaign" });
+                  }
+                } catch (err: any) {
+                  setCreateMessage({ type: "error", text: err.message || "Network error" });
+                } finally {
+                  setCreatingCamp(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  ជ្រើសរើសគណនីពាណិជ្ជកម្ម (Ad Account):
+                </label>
+                <select
+                  value={newCampAccountId}
+                  onChange={(e) => setNewCampAccountId(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  {(data?.accounts || []).map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  ឈ្មោះ Campaign:
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="ឧ. ប្រូម៉ូសិន The Magic គ្រីមជប៉ុន..."
+                  value={newCampName}
+                  onChange={(e) => setNewCampName(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    គោលបំណង (Objective):
+                  </label>
+                  <select
+                    value={newCampObjective}
+                    onChange={(e) => setNewCampObjective(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="OUTCOME_ENGAGEMENT">Engagement / Messages</option>
+                    <option value="OUTCOME_LEADS">Leads Generation</option>
+                    <option value="OUTCOME_SALES">Sales / Conversions</option>
+                    <option value="OUTCOME_TRAFFIC">Traffic</option>
+                    <option value="OUTCOME_AWARENESS">Awareness / Reach</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    ថវិកាប្រចាំថ្ងៃ (Daily Budget USD):
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={newCampBudget}
+                    onChange={(e) => setNewCampBudget(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  ស្ថានភាពចាប់ផ្ដើម (Initial Status):
+                </label>
+                <select
+                  value={newCampStatus}
+                  onChange={(e) => setNewCampStatus(e.target.value as "PAUSED" | "ACTIVE")}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="PAUSED">⏸️ PAUSED (ផ្អាកសិនដើម្បីរៀបចំ Ad Set)</option>
+                  <option value="ACTIVE">🟢 ACTIVE (បើកដំណើរការភ្លាម)</option>
+                </select>
+              </div>
+
+              {createMessage && (
+                <div
+                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
+                    createMessage.type === "success"
+                      ? "bg-emerald-950/60 border border-emerald-500/40 text-emerald-300"
+                      : "bg-rose-950/60 border border-rose-500/40 text-rose-300"
+                  }`}
+                >
+                  {createMessage.type === "success" ? (
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span>{createMessage.text}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
+                >
+                  បោះបង់
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingCamp}
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 flex items-center gap-2"
+                >
+                  {creatingCamp ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}
+                  <span>{creatingCamp ? "កំពុងបង្កើត..." : "បង្កើត Campaign"}</span>
                 </button>
               </div>
             </form>
